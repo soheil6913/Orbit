@@ -1,14 +1,36 @@
 package com.soheil.orbit;
 
+import android.Manifest;
 import android.app.Activity;
-import android.os.Bundle;
+import android.content.pm.PackageManager;
 import android.graphics.Color;
+import android.net.Uri;
+import android.os.Bundle;
 import android.view.Gravity;
+import android.view.View;
 import android.view.Window;
+import android.webkit.PermissionRequest;
+import android.webkit.SslErrorHandler;
+import android.webkit.WebChromeClient;
+import android.webkit.WebResourceError;
+import android.webkit.WebResourceRequest;
+import android.webkit.WebSettings;
+import android.webkit.WebView;
+import android.webkit.WebViewClient;
+import android.widget.Button;
+import android.widget.FrameLayout;
 import android.widget.LinearLayout;
 import android.widget.TextView;
 
 public class MainActivity extends Activity {
+    private static final String START_URL = "http://127.0.0.1:3100/";
+    private static final String LOCAL_HOST = "127.0.0.1";
+    private static final int LOCAL_PORT = 3100;
+    private static final int REQUEST_RECORD_AUDIO = 4101;
+
+    private WebView webView;
+    private View backendErrorView;
+    private PermissionRequest pendingAudioRequest;
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -18,37 +40,270 @@ public class MainActivity extends Activity {
         window.setStatusBarColor(Color.rgb(8, 11, 22));
         window.setNavigationBarColor(Color.rgb(8, 11, 22));
 
-        LinearLayout layout = new LinearLayout(this);
-        layout.setOrientation(LinearLayout.VERTICAL);
-        layout.setGravity(Gravity.CENTER);
-        layout.setBackgroundColor(Color.rgb(8, 11, 22));
-        layout.setPadding(32, 32, 32, 32);
+        FrameLayout root = new FrameLayout(this);
+        root.setBackgroundColor(Color.rgb(8, 11, 22));
+
+        webView = new WebView(this);
+        webView.setBackgroundColor(Color.rgb(8, 11, 22));
+        webView.setOverScrollMode(View.OVER_SCROLL_NEVER);
+
+        WebSettings settings = webView.getSettings();
+        settings.setJavaScriptEnabled(true);
+        settings.setDomStorageEnabled(true);
+        settings.setMediaPlaybackRequiresUserGesture(false);
+        settings.setAllowFileAccess(false);
+        settings.setAllowContentAccess(false);
+        settings.setJavaScriptCanOpenWindowsAutomatically(false);
+        settings.setSupportMultipleWindows(false);
+        settings.setGeolocationEnabled(false);
+        settings.setMixedContentMode(WebSettings.MIXED_CONTENT_NEVER_ALLOW);
+        settings.setSafeBrowsingEnabled(true);
+
+        webView.setWebViewClient(new WebViewClient() {
+            @Override
+            public boolean shouldOverrideUrlLoading(WebView view, WebResourceRequest request) {
+                return !isTrustedUrl(request.getUrl());
+            }
+
+            @Override
+            public void onPageStarted(WebView view, String url, android.graphics.Bitmap favicon) {
+                if (isTrustedUrl(Uri.parse(url))) {
+                    webView.setVisibility(View.VISIBLE);
+                    backendErrorView.setVisibility(View.GONE);
+                }
+            }
+
+            @Override
+            public void onPageFinished(WebView view, String url) {
+                if (isTrustedUrl(Uri.parse(url))) {
+                    webView.setVisibility(View.VISIBLE);
+                    backendErrorView.setVisibility(View.GONE);
+                }
+            }
+
+            @Override
+            public void onReceivedError(
+                    WebView view,
+                    WebResourceRequest request,
+                    WebResourceError error) {
+                if (request.isForMainFrame()) {
+                    showBackendError();
+                }
+            }
+
+            @Override
+            public void onReceivedHttpError(
+                    WebView view,
+                    WebResourceRequest request,
+                    android.webkit.WebResourceResponse response) {
+                if (request.isForMainFrame() && response.getStatusCode() >= 400) {
+                    showBackendError();
+                }
+            }
+
+            @Override
+            public void onReceivedSslError(WebView view, SslErrorHandler handler,
+                                           android.net.http.SslError error) {
+                handler.cancel();
+                showBackendError();
+            }
+        });
+
+        webView.setWebChromeClient(new WebChromeClient() {
+            @Override
+            public void onPermissionRequest(PermissionRequest request) {
+                runOnUiThread(() -> handleWebPermissionRequest(request));
+            }
+
+            @Override
+            public void onPermissionRequestCanceled(PermissionRequest request) {
+                if (pendingAudioRequest == request) {
+                    pendingAudioRequest = null;
+                }
+            }
+        });
+
+        backendErrorView = createBackendErrorView();
+
+        root.addView(webView, new FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT,
+                FrameLayout.LayoutParams.MATCH_PARENT));
+        root.addView(backendErrorView, new FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT,
+                FrameLayout.LayoutParams.MATCH_PARENT));
+
+        setContentView(root);
+        showBackendError();
+
+        if (savedInstanceState == null) {
+            webView.loadUrl(START_URL);
+        } else {
+            webView.restoreState(savedInstanceState);
+            if (webView.getUrl() == null) {
+                webView.loadUrl(START_URL);
+            }
+        }
+    }
+
+    private boolean isTrustedUrl(Uri uri) {
+        return uri != null
+                && "http".equalsIgnoreCase(uri.getScheme())
+                && LOCAL_HOST.equalsIgnoreCase(uri.getHost())
+                && uri.getPort() == LOCAL_PORT;
+    }
+
+    private boolean isTrustedOrigin(Uri origin) {
+        return isTrustedUrl(origin);
+    }
+
+    private void handleWebPermissionRequest(PermissionRequest request) {
+        if (!isTrustedOrigin(request.getOrigin())) {
+            request.deny();
+            return;
+        }
+
+        String[] resources = request.getResources();
+        if (resources == null || resources.length != 1
+                || !PermissionRequest.RESOURCE_AUDIO_CAPTURE.equals(resources[0])) {
+            request.deny();
+            return;
+        }
+
+        if (checkSelfPermission(Manifest.permission.RECORD_AUDIO)
+                == PackageManager.PERMISSION_GRANTED) {
+            request.grant(new String[]{PermissionRequest.RESOURCE_AUDIO_CAPTURE});
+            return;
+        }
+
+        if (pendingAudioRequest != null) {
+            pendingAudioRequest.deny();
+        }
+        pendingAudioRequest = request;
+        requestPermissions(
+                new String[]{Manifest.permission.RECORD_AUDIO},
+                REQUEST_RECORD_AUDIO);
+    }
+
+    @Override
+    public void onRequestPermissionsResult(int requestCode, String[] permissions,
+                                           int[] grantResults) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults);
+
+        if (requestCode != REQUEST_RECORD_AUDIO || pendingAudioRequest == null) {
+            return;
+        }
+
+        PermissionRequest request = pendingAudioRequest;
+        pendingAudioRequest = null;
+
+        if (grantResults.length > 0
+                && grantResults[0] == PackageManager.PERMISSION_GRANTED
+                && isTrustedOrigin(request.getOrigin())) {
+            request.grant(new String[]{PermissionRequest.RESOURCE_AUDIO_CAPTURE});
+        } else {
+            request.deny();
+        }
+    }
+
+    private View createBackendErrorView() {
+        LinearLayout panel = new LinearLayout(this);
+        panel.setOrientation(LinearLayout.VERTICAL);
+        panel.setGravity(Gravity.CENTER);
+        panel.setPadding(dp(28), dp(28), dp(28), dp(28));
+        panel.setBackgroundColor(Color.rgb(8, 11, 22));
 
         TextView title = new TextView(this);
-        title.setText("ORBIT");
+        title.setText("ORBIT BACKEND NOT RUNNING");
         title.setTextColor(Color.rgb(53, 215, 255));
-        title.setTextSize(36);
+        title.setTextSize(20);
         title.setGravity(Gravity.CENTER);
-        title.setLetterSpacing(0.18f);
 
-        TextView subtitle = new TextView(this);
-        subtitle.setText("PERSONAL AI ASSISTANT");
-        subtitle.setTextColor(Color.WHITE);
-        subtitle.setTextSize(13);
-        subtitle.setGravity(Gravity.CENTER);
-        subtitle.setPadding(0, 18, 0, 0);
+        TextView details = new TextView(this);
+        details.setText(
+                "Start the local server in Termux, then tap Retry.\n\n"
+                + "cd ~/Orbit\n"
+                + "PORT=3100 NODE_ENV=production node dist/server.cjs");
+        details.setTextColor(Color.WHITE);
+        details.setTextSize(14);
+        details.setGravity(Gravity.CENTER);
+        details.setPadding(0, dp(20), 0, dp(20));
 
-        TextView status = new TextView(this);
-        status.setText("ANDROID FOUNDATION READY");
-        status.setTextColor(Color.rgb(150, 170, 190));
-        status.setTextSize(11);
-        status.setGravity(Gravity.CENTER);
-        status.setPadding(0, 28, 0, 0);
+        Button retry = new Button(this);
+        retry.setText("RETRY CONNECTION");
+        retry.setOnClickListener(view -> {
+            backendErrorView.setVisibility(View.GONE);
+            webView.setVisibility(View.VISIBLE);
+            webView.loadUrl(START_URL);
+        });
 
-        layout.addView(title);
-        layout.addView(subtitle);
-        layout.addView(status);
+        panel.addView(title);
+        panel.addView(details);
+        panel.addView(retry);
+        return panel;
+    }
 
-        setContentView(layout);
+    private void showBackendError() {
+        if (webView != null) {
+            webView.setVisibility(View.INVISIBLE);
+        }
+        if (backendErrorView != null) {
+            backendErrorView.setVisibility(View.VISIBLE);
+        }
+    }
+
+    private int dp(int value) {
+        return Math.round(value * getResources().getDisplayMetrics().density);
+    }
+
+    @Override
+    protected void onSaveInstanceState(Bundle outState) {
+        if (webView != null) {
+            webView.saveState(outState);
+        }
+        super.onSaveInstanceState(outState);
+    }
+
+    @Override
+    protected void onPause() {
+        if (webView != null) {
+            webView.onPause();
+        }
+        super.onPause();
+    }
+
+    @Override
+    protected void onResume() {
+        super.onResume();
+        if (webView != null) {
+            webView.onResume();
+        }
+    }
+
+    @Override
+    public void onBackPressed() {
+        if (webView != null && webView.canGoBack()
+                && isTrustedUrl(Uri.parse(webView.getUrl()))) {
+            webView.goBack();
+        } else {
+            super.onBackPressed();
+        }
+    }
+
+    @Override
+    protected void onDestroy() {
+        if (pendingAudioRequest != null) {
+            pendingAudioRequest.deny();
+            pendingAudioRequest = null;
+        }
+
+        if (webView != null) {
+            webView.stopLoading();
+            webView.setWebChromeClient(null);
+            webView.setWebViewClient(null);
+            webView.removeAllViews();
+            webView.destroy();
+            webView = null;
+        }
+        super.onDestroy();
     }
 }
