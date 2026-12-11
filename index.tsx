@@ -321,11 +321,7 @@ export class GdmLiveAudio extends LitElement {
       const session = await this.client.live.connect({
         model: model,
         callbacks: {
-          onopen: () => {
-            if (attempt === this.sessionAttempt) {
-              this.updateStatus('Gemini Live transport opened.');
-            }
-          },
+          onopen: () => {},
           onmessage: async (message: LiveServerMessage) => {
             if (attempt !== this.sessionAttempt) return;
 
@@ -500,6 +496,12 @@ IDENTITY:
         video: false,
       });
 
+      if (!this.isSessionReady || !this.session) {
+        this.mediaStream.getTracks().forEach((track) => track.stop());
+        this.mediaStream = null;
+        throw new Error('Gemini Live disconnected before recording could start.');
+      }
+
       this.updateStatus('Microphone access granted. Starting capture...');
 
       this.sourceNode = this.inputAudioContext.createMediaStreamSource(
@@ -645,7 +647,7 @@ IDENTITY:
           </button>
         </div>
 
-        <div id="status"> ${this.error} </div>
+        <div id="status">${this.error || this.status}</div>
         <gdm-live-audio-visuals-3d
           .inputNode=${this.inputNode}
           .outputNode=${this.outputNode}></gdm-live-audio-visuals-3d>
