@@ -13,6 +13,9 @@ import './visual-3d';
 @customElement('gdm-live-audio')
 export class GdmLiveAudio extends LitElement {
   @state() isRecording = false;
+  @state() isStartingRecording = false;
+  @state() isSessionReady = false;
+  @state() isSessionConnecting = true;
   @state() status = '';
   @state() error = '';
   @property({type: Boolean, reflect: true, attribute: 'active-input'})
@@ -22,7 +25,8 @@ export class GdmLiveAudio extends LitElement {
   private readonly AUDIO_INPUT_THRESHOLD = 0.015;
 
   private client: GoogleGenAI;
-  private session: Session;
+  private session: Session | null = null;
+  private sessionAttempt = 0;
   private inputAudioContext = new (window.AudioContext ||
     (window as unknown as {webkitAudioContext: typeof AudioContext}).webkitAudioContext)({sampleRate: 16000});
   private outputAudioContext = new (window.AudioContext ||
@@ -298,20 +302,33 @@ export class GdmLiveAudio extends LitElement {
 
     this.outputNode.connect(this.outputAudioContext.destination);
 
-    this.initSession();
+    void this.initSession();
   }
 
   private async initSession() {
+    const attempt = ++this.sessionAttempt;
+    const previousSession = this.session;
+    this.session = null;
+    this.isSessionReady = false;
+    this.isSessionConnecting = true;
+    this.updateError('');
+    this.updateStatus('Connecting to Gemini Live...');
+    previousSession?.close();
+
     const model = 'gemini-2.5-flash-native-audio-preview-09-2025';
 
     try {
-      this.session = await this.client.live.connect({
+      const session = await this.client.live.connect({
         model: model,
         callbacks: {
           onopen: () => {
-            this.updateStatus('Opened');
+            if (attempt === this.sessionAttempt) {
+              this.updateStatus('Gemini Live transport opened.');
+            }
           },
           onmessage: async (message: LiveServerMessage) => {
+            if (attempt !== this.sessionAttempt) return;
+
             const audio =
               message.serverContent?.modelTurn?.parts[0]?.inlineData;
 
@@ -349,10 +366,19 @@ export class GdmLiveAudio extends LitElement {
             }
           },
           onerror: (e: ErrorEvent) => {
-            this.updateError(e.message);
+            if (attempt !== this.sessionAttempt) return;
+            this.isSessionReady = false;
+            this.updateError(e.message || 'Gemini Live connection error.');
+            this.stopRecording();
+            this.updateStatus('Gemini Live connection error.');
           },
           onclose: (e: CloseEvent) => {
-            this.updateStatus('Close:' + e.reason);
+            if (attempt !== this.sessionAttempt) return;
+            this.isSessionReady = false;
+            this.stopRecording();
+            this.updateStatus(
+              'Gemini Live disconnected: ' + (e.reason || e.code),
+            );
           },
         },
         config: {
@@ -389,8 +415,26 @@ IDENTITY:
           },
         },
       });
-    } catch (e) {
-      console.error(e);
+
+      if (attempt !== this.sessionAttempt) {
+        session.close();
+        return;
+      }
+
+      this.session = session;
+      this.isSessionReady = true;
+      this.updateStatus('Gemini Live ready. Press Start to speak.');
+    } catch (err) {
+      if (attempt !== this.sessionAttempt) return;
+      const message = err instanceof Error ? err.message : String(err);
+      this.session = null;
+      this.isSessionReady = false;
+      this.updateError(message);
+      this.updateStatus('Gemini Live connection failed. Use Reset to retry.');
+    } finally {
+      if (attempt === this.sessionAttempt) {
+        this.isSessionConnecting = false;
+      }
     }
   }
 
@@ -433,15 +477,24 @@ IDENTITY:
   }
 
   private async startRecording() {
-    if (this.isRecording) {
+    if (this.isRecording || this.isStartingRecording) {
       return;
     }
 
-    this.inputAudioContext.resume();
+    if (!this.isSessionReady || !this.session) {
+      this.updateStatus(
+        this.isSessionConnecting
+          ? 'Gemini Live is still connecting. Please wait.'
+          : 'Gemini Live is not connected. Use Reset to retry.',
+      );
+      return;
+    }
 
+    this.isStartingRecording = true;
     this.updateStatus('Requesting microphone access...');
 
     try {
+      await this.inputAudioContext.resume();
       this.mediaStream = await navigator.mediaDevices.getUserMedia({
         audio: true,
         video: false,
@@ -475,7 +528,10 @@ IDENTITY:
         const rms = Math.sqrt(sum / pcmData.length);
         this.handleAudioInputLevel(rms);
 
-        this.session.sendRealtimeInput({media: createBlob(pcmData)});
+        const activeSession = this.session;
+        if (this.isSessionReady && activeSession) {
+          activeSession.sendRealtimeInput({media: createBlob(pcmData)});
+        }
       };
 
       this.sourceNode.connect(this.scriptProcessorNode);
@@ -484,15 +540,19 @@ IDENTITY:
       this.isRecording = true;
       this.updateStatus('🔴 Recording... Capturing PCM chunks.');
     } catch (err) {
+      const message = err instanceof Error ? err.message : String(err);
       console.error('Error starting recording:', err);
-      this.updateStatus(`Error: ${err.message}`);
+      this.updateStatus(`Error: ${message}`);
       this.stopRecording();
+    } finally {
+      this.isStartingRecording = false;
     }
   }
 
   private stopRecording() {
-    if (!this.isRecording && !this.mediaStream && !this.inputAudioContext)
+    if (!this.isRecording && !this.mediaStream) {
       return;
+    }
 
     this.updateStatus('Stopping recording...');
 
@@ -523,9 +583,8 @@ IDENTITY:
   }
 
   private reset() {
-    this.session?.close();
-    this.initSession();
-    this.updateStatus('Session cleared.');
+    this.stopRecording();
+    void this.initSession();
   }
 
   render() {
@@ -547,7 +606,7 @@ IDENTITY:
           <button
             id="resetButton"
             @click=${this.reset}
-            ?disabled=${this.isRecording}>
+            ?disabled=${this.isRecording || this.isStartingRecording || this.isSessionConnecting}>
             <svg
               xmlns="http://www.w3.org/2000/svg"
               height="40px"
@@ -561,7 +620,7 @@ IDENTITY:
           <button
             id="startButton"
             @click=${this.startRecording}
-            ?disabled=${this.isRecording}>
+            ?disabled=${this.isRecording || this.isStartingRecording || !this.isSessionReady}>
             <svg
               viewBox="0 0 100 100"
               width="32px"
