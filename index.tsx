@@ -34,6 +34,8 @@ export class GdmLiveAudio extends LitElement {
   private sourceNode: MediaStreamAudioSourceNode | null = null;
   private scriptProcessorNode: ScriptProcessorNode | null = null;
   private sources = new Set<AudioBufferSourceNode>();
+  private audioPlaybackQueue: Promise<void> = Promise.resolve();
+  private playbackGeneration = 0;
 
   static styles = css`
     :host {
@@ -311,42 +313,84 @@ export class GdmLiveAudio extends LitElement {
           onopen: () => {
             this.updateStatus('Opened');
           },
-          onmessage: async (message: LiveServerMessage) => {
-            const audio =
-              message.serverContent?.modelTurn?.parts[0]?.inlineData;
-
-            if (audio) {
-              this.nextStartTime = Math.max(
-                this.nextStartTime,
-                this.outputAudioContext.currentTime,
-              );
-
-              const audioBuffer = await decodeAudioData(
-                decode(audio.data),
-                this.outputAudioContext,
-                24000,
-                1,
-              );
-              const source = this.outputAudioContext.createBufferSource();
-              source.buffer = audioBuffer;
-              source.connect(this.outputNode);
-              source.addEventListener('ended', () => {
-                this.sources.delete(source);
-              });
-
-              source.start(this.nextStartTime);
-              this.nextStartTime = this.nextStartTime + audioBuffer.duration;
-              this.sources.add(source);
-            }
-
+          onmessage: (message: LiveServerMessage) => {
             const interrupted = message.serverContent?.interrupted;
+
             if (interrupted) {
-              for (const source of this.sources.values()) {
-                source.stop();
+              this.playbackGeneration++;
+
+              for (const source of this.sources) {
+                try {
+                  source.stop();
+                } catch (_) {}
                 this.sources.delete(source);
               }
-              this.nextStartTime = 0;
+
+              this.nextStartTime = this.outputAudioContext.currentTime;
             }
+
+            const parts = message.serverContent?.modelTurn?.parts ?? [];
+            const audioParts = parts
+              .map((part: any) => part?.inlineData)
+              .filter(
+                (audio: any) =>
+                  typeof audio?.data === 'string' && audio.data.length > 0,
+              );
+
+            if (audioParts.length === 0) return;
+
+            const generation = this.playbackGeneration;
+
+            this.audioPlaybackQueue = this.audioPlaybackQueue
+              .then(async () => {
+                for (const audio of audioParts) {
+                  if (generation !== this.playbackGeneration) return;
+
+                  const mimeType = String(audio.mimeType || '');
+                  const rateMatch = mimeType.match(/rate=(\d+)/i);
+                  const sampleRate = rateMatch
+                    ? Number(rateMatch[1])
+                    : 24000;
+
+                  if (!Number.isFinite(sampleRate) || sampleRate <= 0) {
+                    throw new Error('Invalid audio sample rate.');
+                  }
+
+                  const audioBuffer = await decodeAudioData(
+                    decode(audio.data),
+                    this.outputAudioContext,
+                    sampleRate,
+                    1,
+                  );
+
+                  if (generation !== this.playbackGeneration) return;
+
+                  this.nextStartTime = Math.max(
+                    this.nextStartTime,
+                    this.outputAudioContext.currentTime,
+                  );
+
+                  const source =
+                    this.outputAudioContext.createBufferSource();
+
+                  source.buffer = audioBuffer;
+                  source.connect(this.outputNode);
+
+                  source.addEventListener('ended', () => {
+                    this.sources.delete(source);
+                  });
+
+                  this.sources.add(source);
+                  source.start(this.nextStartTime);
+
+                  this.nextStartTime += audioBuffer.duration;
+                }
+              })
+              .catch((err: unknown) => {
+                this.updateError(
+                  err instanceof Error ? err.message : String(err),
+                );
+              });
           },
           onerror: (e: ErrorEvent) => {
             this.updateError(e.message);
@@ -390,7 +434,9 @@ IDENTITY:
         },
       });
     } catch (e) {
-      console.error(e);
+      const message = e instanceof Error ? e.message : String(e);
+      console.error('ORBIT session initialization failed:', e);
+      this.updateError(message);
     }
   }
 
@@ -437,11 +483,21 @@ IDENTITY:
       return;
     }
 
-    this.inputAudioContext.resume();
+    if (!this.session) {
+      this.updateStatus('ORBIT is still connecting. Please try again shortly.');
+      return;
+    }
 
-    this.updateStatus('Requesting microphone access...');
+    this.updateStatus('Preparing audio...');
 
     try {
+      await Promise.all([
+        this.inputAudioContext.resume(),
+        this.outputAudioContext.resume(),
+      ]);
+
+      this.updateStatus('Requesting microphone access...');
+
       this.mediaStream = await navigator.mediaDevices.getUserMedia({
         audio: true,
         video: false,
@@ -454,7 +510,7 @@ IDENTITY:
       );
       this.sourceNode.connect(this.inputNode);
 
-      const bufferSize = 256;
+      const bufferSize = 2048;
       this.scriptProcessorNode = this.inputAudioContext.createScriptProcessor(
         bufferSize,
         1,
@@ -475,7 +531,7 @@ IDENTITY:
         const rms = Math.sqrt(sum / pcmData.length);
         this.handleAudioInputLevel(rms);
 
-        this.session.sendRealtimeInput({media: createBlob(pcmData)});
+        this.session.sendRealtimeInput({audio: createBlob(pcmData)});
       };
 
       this.sourceNode.connect(this.scriptProcessorNode);
@@ -491,12 +547,20 @@ IDENTITY:
   }
 
   private stopRecording() {
-    if (!this.isRecording && !this.mediaStream && !this.inputAudioContext)
-      return;
+    if (!this.isRecording && !this.mediaStream) return;
 
     this.updateStatus('Stopping recording...');
 
+    const wasRecording = this.isRecording;
     this.isRecording = false;
+
+    if (wasRecording) {
+      try {
+        this.session?.sendRealtimeInput({audioStreamEnd: true});
+      } catch (err) {
+        console.error('Failed to signal audio stream end:', err);
+      }
+    }
 
     if (this.activeInputTimeout) {
       clearTimeout(this.activeInputTimeout);
@@ -586,7 +650,7 @@ IDENTITY:
           </button>
         </div>
 
-        <div id="status"> ${this.error} </div>
+        <div id="status" role="status" aria-live="polite">${this.error || this.status}</div>
         <gdm-live-audio-visuals-3d
           .inputNode=${this.inputNode}
           .outputNode=${this.outputNode}></gdm-live-audio-visuals-3d>
