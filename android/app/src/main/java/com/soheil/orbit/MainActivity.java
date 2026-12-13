@@ -6,6 +6,7 @@ import android.content.pm.PackageManager;
 import android.graphics.Color;
 import android.net.Uri;
 import android.os.Bundle;
+import android.util.Log;
 import android.view.Gravity;
 import android.view.View;
 import android.view.Window;
@@ -23,6 +24,7 @@ import android.widget.LinearLayout;
 import android.widget.TextView;
 
 public class MainActivity extends Activity {
+    private static final String TAG = "ORBIT_AUDIO_DIAG";
     private static final String START_URL = "http://127.0.0.1:3100/";
     private static final String LOCAL_HOST = "127.0.0.1";
     private static final int LOCAL_PORT = 3100;
@@ -35,6 +37,11 @@ public class MainActivity extends Activity {
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
+
+        android.content.pm.PackageInfo webViewPackage = WebView.getCurrentWebViewPackage();
+        Log.i(TAG, "WebView package: " +
+                (webViewPackage == null ? "unknown" :
+                webViewPackage.packageName + " / " + webViewPackage.versionName));
 
         Window window = getWindow();
         window.setStatusBarColor(Color.rgb(8, 11, 22));
@@ -112,7 +119,18 @@ public class MainActivity extends Activity {
         webView.setWebChromeClient(new WebChromeClient() {
             @Override
             public void onPermissionRequest(PermissionRequest request) {
+                Log.i(TAG, "Web permission request: origin=" + request.getOrigin()
+                        + ", resources=" + java.util.Arrays.toString(request.getResources()));
                 runOnUiThread(() -> handleWebPermissionRequest(request));
+            }
+
+            @Override
+            public boolean onConsoleMessage(android.webkit.ConsoleMessage message) {
+                Log.i(TAG, "WebConsole: " + message.message()
+                        + " source=" + message.sourceId()
+                        + " line=" + message.lineNumber()
+                        + " level=" + message.messageLevel());
+                return true;
             }
 
             @Override
@@ -157,7 +175,10 @@ public class MainActivity extends Activity {
     }
 
     private void handleWebPermissionRequest(PermissionRequest request) {
+        Log.i(TAG, "Checking origin: " + request.getOrigin());
+
         if (!isTrustedOrigin(request.getOrigin())) {
+            Log.w(TAG, "Permission denied: untrusted origin");
             request.deny();
             return;
         }
@@ -165,12 +186,17 @@ public class MainActivity extends Activity {
         String[] resources = request.getResources();
         if (resources == null || resources.length != 1
                 || !PermissionRequest.RESOURCE_AUDIO_CAPTURE.equals(resources[0])) {
+            Log.w(TAG, "Permission denied: unexpected resources="
+                    + java.util.Arrays.toString(resources));
             request.deny();
             return;
         }
 
-        if (checkSelfPermission(Manifest.permission.RECORD_AUDIO)
-                == PackageManager.PERMISSION_GRANTED) {
+        int audioPermission = checkSelfPermission(Manifest.permission.RECORD_AUDIO);
+        Log.i(TAG, "Android RECORD_AUDIO permission=" + audioPermission);
+
+        if (audioPermission == PackageManager.PERMISSION_GRANTED) {
+            Log.i(TAG, "Granting WebView audio capture");
             request.grant(new String[]{PermissionRequest.RESOURCE_AUDIO_CAPTURE});
             return;
         }
@@ -179,6 +205,7 @@ public class MainActivity extends Activity {
             pendingAudioRequest.deny();
         }
         pendingAudioRequest = request;
+        Log.i(TAG, "Requesting Android runtime RECORD_AUDIO permission");
         requestPermissions(
                 new String[]{Manifest.permission.RECORD_AUDIO},
                 REQUEST_RECORD_AUDIO);
@@ -196,11 +223,16 @@ public class MainActivity extends Activity {
         PermissionRequest request = pendingAudioRequest;
         pendingAudioRequest = null;
 
+        Log.i(TAG, "Runtime permission result: " +
+                (grantResults.length > 0 ? grantResults[0] : "empty"));
+
         if (grantResults.length > 0
                 && grantResults[0] == PackageManager.PERMISSION_GRANTED
                 && isTrustedOrigin(request.getOrigin())) {
+            Log.i(TAG, "Runtime permission granted; granting WebView audio capture");
             request.grant(new String[]{PermissionRequest.RESOURCE_AUDIO_CAPTURE});
         } else {
+            Log.w(TAG, "Runtime permission denied or origin no longer trusted");
             request.deny();
         }
     }
