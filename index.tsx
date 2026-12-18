@@ -489,14 +489,17 @@ IDENTITY:
     }
 
     this.updateStatus('Preparing audio...');
+    let audioStage = 'initialization';
 
     try {
+      audioStage = 'resume-audio-contexts';
       await Promise.all([
         this.inputAudioContext.resume(),
         this.outputAudioContext.resume(),
       ]);
 
       this.updateStatus('Requesting microphone access...');
+      audioStage = 'get-user-media';
 
       this.mediaStream = await navigator.mediaDevices.getUserMedia({
         audio: true,
@@ -504,12 +507,14 @@ IDENTITY:
       });
 
       this.updateStatus('Microphone access granted. Starting capture...');
+      audioStage = 'create-media-stream-source';
 
       this.sourceNode = this.inputAudioContext.createMediaStreamSource(
         this.mediaStream,
       );
       this.sourceNode.connect(this.inputNode);
 
+      audioStage = 'create-script-processor';
       const bufferSize = 2048;
       this.scriptProcessorNode = this.inputAudioContext.createScriptProcessor(
         bufferSize,
@@ -534,14 +539,29 @@ IDENTITY:
         this.session.sendRealtimeInput({audio: createBlob(pcmData)});
       };
 
+      audioStage = 'connect-audio-nodes';
       this.sourceNode.connect(this.scriptProcessorNode);
       this.scriptProcessorNode.connect(this.inputAudioContext.destination);
 
       this.isRecording = true;
       this.updateStatus('🔴 Recording... Capturing PCM chunks.');
     } catch (err) {
-      console.error('Error starting recording:', err);
-      this.updateStatus(`Error: ${err.message}`);
+      const error = err as Error & { constraint?: string };
+      console.error('ORBIT AUDIO DIAGNOSTIC', {
+        stage: audioStage,
+        name: error.name,
+        message: error.message,
+        constraint: error.constraint,
+        stack: error.stack,
+      });
+
+      const details = [
+        `Stage: ${audioStage}`,
+        `${error.name || 'UnknownError'}: ${error.message || String(err)}`,
+        error.constraint ? `Constraint: ${error.constraint}` : '',
+      ].filter(Boolean).join(' | ');
+
+      this.updateStatus(`Audio diagnostic: ${details}`);
       this.stopRecording();
     }
   }
