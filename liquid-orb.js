@@ -1,11 +1,11 @@
-/** ORBIT Liquid Light Orb V1 — original procedural glass/light renderer.
+/** ORBIT Liquid Glass Orb V2 — original procedural glass/light renderer.
  * No external textures, extra audio contexts, or microphone requests.
  */
 export const ORB_MODES = Object.freeze({
   idle:         {speed: .55, glow: .98, bias: .43},
   listening:    {speed: .85, glow: 1.10, bias: .72},
   thinking:     {speed: 1.4, glow: .90, bias: .35},
-  speaking:     {speed: 1.05, glow: 1.16, bias: .50},
+  speaking:     {speed: 1.22, glow: 1.16, bias: .50},
   interrupted:  {speed: .22, glow: .60, bias: .43},
   disconnected: {speed: .15, glow: .37, bias: .40},
 });
@@ -54,55 +54,79 @@ void main(){gl_Position=vec4(aPosition,0.0,1.0);}`;
 const fragment = `precision mediump float;
 uniform vec2 uSize;
 uniform float uTime,uLevel,uGlow,uBias,uBass;
-float sq(float v){return v*v;}
-vec3 ribbon(vec2 p,float y,float width,vec3 tint,float gain){
-  float d=(p.y-y)/width;
-  float soft=exp(-d*d*0.72);
-  float body=exp(-d*d*2.7);
-  float edge=exp(-sq((d-.58)*5.))+exp(-sq((d+.58)*5.))*.28;
-  return gain*(tint*(soft*.21+body*.69)+mix(tint,vec3(.87,.93,1.),.51)*edge*.95);
+float sq(float x){return x*x;}
+// The accumulation is premultiplied; the canvas uses straight alpha.
+vec4 over(vec4 bottom,vec4 top){return top+bottom*(1.-top.a);}
+vec4 layer(vec3 color,float opacity){float a=clamp(opacity,0.,1.);return vec4(color*a,a);}
+vec4 ribbon(vec2 p,float y,float w,vec3 tint,float opacity,float fold){
+  float d=(p.y-y)/max(w,.001);
+  float body=1.-smoothstep(.78,1.06,abs(d));
+  float edge=exp(-sq((d-.76)*13.));
+  float lower=exp(-sq((d+.77)*12.));
+  float sheen=exp(-sq((d-.22)*3.7));
+  float a=body*opacity*(.45+.22*sheen);
+  vec3 rgb=tint*(.58+.34*sheen)*(.76+.24*fold);
+  vec4 result=layer(tint,exp(-sq(d*1.25))*.085*opacity);
+  result=over(result,layer(rgb,a));
+  result=over(result,layer(mix(tint,vec3(.96,.98,1.),.54),edge*.85*opacity));
+  return over(result,layer(mix(tint,vec3(.85,.90,1.),.20),lower*.43*opacity));
 }
 void main(){
+  float energy=clamp(uLevel,0.,1.);
+  float pulse=pow(energy,.62);
   vec2 p=(gl_FragCoord.xy-uSize*.5)/min(uSize.x,uSize.y)*2.65;
-  float radius=0.88+uLevel*.045;
-  p/=radius;
+  p/=(.88+.15*pulse);
   float r=length(p);
-  vec3 pink=vec3(1.,.075,.73), blue=vec3(.035,.48,1.), cyan=vec3(.04,.91,1.);
-  vec3 side=mix(pink,cyan,smoothstep(-.68,.78,p.x));
-  float halo=exp(-max(0.,r-1.)*7.)*.28*uGlow;
-  vec3 haloColor=mix(vec3(.47,.025,.94),vec3(.015,.37,.9),smoothstep(-.7,.8,p.x));
-  if(r>1.003){gl_FragColor=vec4(haloColor,halo);return;}
+  vec3 pink=vec3(1.,.07,.72), violet=vec3(.59,.13,1.), blue=vec3(.08,.31,1.), cyan=vec3(.07,.91,1.);
+  vec3 side=mix(pink,cyan,smoothstep(-.68,.68,p.x));
+  vec3 haloColor=mix(violet,blue,smoothstep(-.65,.65,p.x));
+  float glow=clamp(uGlow,.25,1.35);
+  float halo=exp(-max(r-1.,0.)*12.)*.17*glow*(1.+.70*pulse);
+  halo+=exp(-max(r-1.,0.)*4.7)*.055*glow;
+  if(r>1.008){gl_FragColor=vec4(haloColor,clamp(halo,0.,.65));return;}
   float z=sqrt(max(0.,1.-r*r));
-  float fres=pow(1.-z,2.1);
-  float time=uTime;
-  vec2 q=p;
-  float turn=.13*sin(time*.45);
-  q=mat2(cos(turn),-sin(turn),sin(turn),cos(turn))*q;
-  vec3 col=vec3(.031,.025,.123)+vec3(.04,.039,.18)*z;
-  col+=haloColor*.16*exp(-sq((r-.78)*5.));
-  // Three broad, folded liquid ribbons, not mechanical rings. Their widths
-  // follow the implied curvature of a transparent sphere.
-  float a=.39*sin(q.x*3.35+time*.38)+.12*q.x+.035*sin(time);
-  float b=-.40*sin(q.x*3.05+time*.38+.60)+.11*q.x-.12;
-  float c=.32*sin(q.x*2.8+time*.30+1.9)+.35;
-  float width=(.15+.09*z)*(1.+uBass*.15);
-  vec3 tint=mix(vec3(.82,.05,.97),blue,smoothstep(-.8,.45,q.x+uBias*.22-.1));
-  col+=ribbon(q,c,width*.88,mix(pink,blue,smoothstep(-1.,1.,q.x)),.62);
-  col+=ribbon(q,b,width*1.14,mix(vec3(.60,.17,1.),cyan,smoothstep(-.65,.88,q.x)),.94);
-  col+=ribbon(q,a,width,tint,1.10);
-  col+=ribbon(q,a+.025,width*.25,mix(pink,cyan,smoothstep(-.63,.65,q.x)),.32);
-  // Glossy glass specular crescent and cyan/pink Fresnel rim.
-  float rim=exp(-sq((r-.969)*30.));
-  float highlight=exp(-sq((p.x+.54)*3.9)-sq((p.y-.65)*4.7));
-  float rimLight=.50+.5*max(0.,dot(normalize(p+vec2(.0001)),normalize(vec2(-.65,.9))));
-  col+=side*(fres*.48+rim*.70);
-  col+=vec3(.91,.87,1.)*(rim*rimLight*.61+highlight*.82);
-  col+=mix(pink,cyan,smoothstep(-.3,.3,q.x))*exp(-sq(q.x*4.)-sq((q.y-a)*8.))*.28;
-  col+=cyan*exp(-sq((p.x-.70)*4.)-sq((p.y+.15)*3.))*.25;
-  col*=uGlow*(.90+.23*uLevel);
-  col=1.-exp(-col*1.35);
-  float edge=1.-smoothstep(.987,1.003,r);
-  gl_FragColor=vec4(mix(haloColor,col,edge),mix(halo,1.,edge));
+  float fres=pow(1.-z,2.4);
+  float t=uTime;
+  float angle=.20*sin(t*.48)+.06*pulse;
+  vec2 q=mat2(cos(angle),-sin(angle),sin(angle),cos(angle))*p;
+  float edgeFade=1.-smoothstep(.965,1.008,r);
+  float ends=1.-smoothstep(.86,1.0,r);
+  float phase=t*.53;
+  float spread=.035+.13*pulse;
+  float a=.38*sin(q.x*3.65+phase)+.11*q.x+spread*sin(q.x*5.2-phase);
+  float b=-.37*sin(q.x*3.48+phase+.80)+.10*q.x-.08-spread*sin(q.x*4.3+phase);
+  float c=.30*sin(q.x*3.0+phase*.8+2.0)+.41+.035*pulse;
+  float w=(.091+.039*z)*(1.+.24*pulse+.20*uBass);
+  vec3 tintA=mix(pink,cyan,smoothstep(-.78,.75,q.x+uBias*.15-.08));
+  vec3 tintB=mix(violet,blue,smoothstep(-.73,.85,q.x));
+  tintB=mix(tintB,cyan,smoothstep(.05,.93,q.x)*.65);
+  // Smoked clear glass: keep the interior largely transparent, with the rear ribbon dimmed.
+  vec4 col=layer(mix(vec3(.06,.045,.15),haloColor,.15*fres),.12+.17*fres);
+  col=over(col,ribbon(q,c,w*.73,mix(violet,blue,smoothstep(-.9,.9,q.x)),ends*.48*glow,.4));
+  col=over(col,ribbon(q,b,w*1.05,tintB,ends*.84*glow,.75));
+  col=over(col,ribbon(q,a,w*1.16,tintA,ends*.98*glow,1.));
+  // Subtle reflected light on the opposite side of the shell.
+  float inner=exp(-sq((r-.86)*12.))*smoothstep(.15,.9,-p.y)*.22;
+  col=over(col,layer(haloColor,inner*glow));
+  vec2 dir=p/max(r,.001);
+  float key=smoothstep(.32,.98,dot(dir,normalize(vec2(-.66,.83))));
+  float fill=smoothstep(.48,.98,dot(dir,normalize(vec2(.94,-.35))));
+  float rim=exp(-sq((r-.974)*38.));
+  float outerRim=exp(-sq((r-.993)*85.));
+  col=over(col,layer(side,(rim*.63+fres*.16)*glow*(1.+.36*pulse)));
+  col=over(col,layer(mix(side,vec3(.94,.97,1.),.81),rim*(.17+.77*key+.32*fill)*glow));
+  col=over(col,layer(mix(side,vec3(1.),.48),outerRim*.54*glow));
+  float arc=exp(-sq((r-.894)*29.))*key*key;
+  float streak=exp(-sq((p.x+.51)*8.4)-sq((p.y-.66)*15.));
+  col=over(col,layer(vec3(.91,.89,1.),(.49*arc+.32*streak)*glow));
+  float reflected=exp(-sq((r-.91)*22.))*pow(fill,3.)*.27;
+  col=over(col,layer(vec3(.37,.87,1.),reflected*glow));
+  // Fade to the external glow, without filling the glass's open areas.
+  col*=edgeFade;
+  col=over(layer(haloColor,halo*.48),col);
+  vec3 rgb=col.rgb/max(col.a,.0001);
+  rgb=mix(rgb,clamp(rgb*(1.+.44*pulse),0.,1.),.75);
+  gl_FragColor=vec4(rgb,col.a);
 }`;
 
 export class LiquidLightOrb extends (globalThis.HTMLElement || class {}) {
@@ -115,14 +139,14 @@ export class LiquidLightOrb extends (globalThis.HTMLElement || class {}) {
       canvas{display:block}
       .fallback{display:grid;place-items:center;filter:brightness(var(--glow,1))}
       .glass{width:66%;aspect-ratio:1;border-radius:50%;overflow:hidden;position:relative;
-        background:radial-gradient(ellipse at 32% 17%,#ac5dff 0%,transparent 23%),
-        radial-gradient(ellipse at 74% 59%,#067cf0 0%,transparent 42%),#19103e;
-        box-shadow:inset 4px 3px 12px #f4a5ff,inset -5px -5px 16px #03cbff,0 0 42px #6529eb88,12px 0 34px #007bff55;
+        background:radial-gradient(ellipse at 32% 17%,#b58eff44 0%,transparent 20%),
+        radial-gradient(ellipse at 74% 59%,#067cf022 0%,transparent 38%),#14102733;
+        border:1px solid #aeb2ffaa;box-shadow:inset 2px 2px 5px #f7dbfecc,inset -3px -3px 9px #03cbff88,0 0 22px #6529eb55,9px 0 24px #007bff33;
         transform:scale(var(--pulse,1))}
-      .ribbon{position:absolute;left:-9%;width:118%;height:47%;border-radius:50%;top:24%;
-        background:linear-gradient(112deg,#ff42e999,#7336fa55 45%,#00e7ffab);
-        box-shadow:inset 0 4px 10px #e4a5ffba,0 7px 14px #643afb88;transform:rotate(calc(-32deg + var(--flow,0deg)))}
-      .ribbon.two{top:38%;transform:rotate(calc(31deg - var(--flow,0deg)));background:linear-gradient(90deg,#ff4acfa0,#4b54ff45,#00d9ffac)}
+      .ribbon{position:absolute;left:-9%;width:118%;height:30%;border-radius:50%;top:29%;
+        background:linear-gradient(112deg,#ff42e955,#7336fa30 45%,#00e7ff85);
+        border-top:1px solid #ffe4ffbb;border-bottom:1px solid #8cf1ff99;box-shadow:inset 0 2px 4px #e4a5ff66,0 4px 9px #643afb44;transform:rotate(calc(-32deg + var(--flow,0deg)))}
+      .ribbon.two{top:38%;transform:rotate(calc(31deg - var(--flow,0deg)));background:linear-gradient(90deg,#ff4acf65,#4b54ff25,#00d9ff70)}
       .wave{position:absolute;bottom:1%;left:50%;transform:translateX(-50%);display:flex;align-items:center;gap:3px;height:24px}
       .wave i{width:3px;height:18px;border-radius:5px;background:linear-gradient(#b29bff,#6948e9);transform:scaleY(.16)}
       :host([data-gl]) .fallback{display:none}
@@ -212,8 +236,9 @@ export class LiquidLightOrb extends (globalThis.HTMLElement || class {}) {
     const raw=meter?.read()||0;
     this.level=smoothEnergy(this.level,raw,dt);
     const mix=1-Math.exp(-dt*5);
+    const pulse=Math.pow(Math.max(0,this.level),.62);
     this.glow+=(mode.glow-this.glow)*mix;this.bias+=(mode.bias-this.bias)*mix;
-    if(!this.motion.matches)this.phase=(this.phase+dt*mode.speed)%2000;
+    if(!this.motion.matches)this.phase=(this.phase+dt*mode.speed*(1+1.75*pulse))%2000;
     const bins=meter?.bins;
     let bass=0;if(bins)for(let i=0;i<5;i++)bass+=bins[i]/(255*5);
     for(let i=0;i<this.bars.length;i++){
@@ -221,9 +246,9 @@ export class LiquidLightOrb extends (globalThis.HTMLElement || class {}) {
       const height=.14+(this.motion.matches?0:this.level*(.20+bin/255)*(.55+.45*Math.sin((i+1)*1.8)**2));
       this.bars[i].style.transform='scaleY('+Math.min(1,height)+')';
     }
-    this.style.setProperty('--glow',String(this.glow));
-    this.style.setProperty('--flow', (this.motion.matches?0:Math.sin(this.phase*.5)*7)+'deg');
-    this.style.setProperty('--pulse',String(1+(this.motion.matches?0:this.level*.05)));
+    this.style.setProperty('--glow',String(this.glow*(1+(this.motion.matches?0:.48*pulse))));
+    this.style.setProperty('--flow', (this.motion.matches?0:Math.sin(this.phase*.5)*(7+14*pulse))+'deg');
+    this.style.setProperty('--pulse',String(1+(this.motion.matches?0:pulse*.17)));
     if(!this.gl||!this.program)return;
     const gl=this.gl, u=this.uniforms;
     const px=Math.max(96,Math.round(Math.min(520,this.clientWidth*Math.min(devicePixelRatio||1,1.5))*this.quality));
@@ -234,3 +259,4 @@ export class LiquidLightOrb extends (globalThis.HTMLElement || class {}) {
   }
 }
 if(globalThis.customElements&&!customElements.get('orbit-liquid-orb'))customElements.define('orbit-liquid-orb',LiquidLightOrb);
+
