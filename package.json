@@ -7,6 +7,7 @@
     "dev": "tsx server.ts",
     "build": "vite build && esbuild server.ts --bundle --platform=node --format=cjs --packages=external --sourcemap --outfile=dist/server.cjs",
     "lint": "tsc --noEmit",
+    "test:orb": "node --test tests/liquid-orb.test.mjs",
     "start": "node dist/server.cjs",
     "preview": "vite preview"
   },
@@ -29,3 +30,4 @@
     "vite": "^6.2.0"
   }
 }
+
