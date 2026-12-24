@@ -35,3 +35,18 @@ Optional headless Chromium smoke test (Linux x64 desktop/CI; no changes to app d
 5. Check rotation, low battery/thermal loading, switching apps, and actual frame cadence on the target device. The 30 FPS value is a target, not a measured phone result.
 
 The live Gemini service, hardware microphone, and physical Android WebView have not been tested in the headless environment. This feature does not claim to resolve the existing audio diagnostics issue or match the reference pixel-for-pixel.
+
+## V3 — procedural glass material upgrade
+
+Branch `feature/liquid-glass-orb-v3-material` is based on V2 (`d2e3e74`), not the separate optional reference-image V3 experiment. Only the procedural shader and CSS fallback material change at runtime.
+
+- Fresnel-weighted ribbon refraction, a small depth offset for the rear ribbon, and a shared smooth coordinate warp give the existing internal layers more separation and fluidity.
+- A narrow, color-tinted inner rim and softer surface reflection suggest glass thickness while reducing center opacity. The existing magenta/violet/blue/cyan palette, host sizing, sphere radius, halo and audio pulse formula are preserved.
+- Still one WebGL 1 draw call, no textures, extra render targets, geometry, dependencies, or audio nodes. The existing 30 FPS target, resolution cap (520 px), adaptive quality, hidden-page pause and reduced-motion behavior are unchanged. The optical effects are approximations, not physically traced refractions.
+- V2's mode selection, passive meter, RMS smoothing, phase clock, gain nodes, audio engine, microphone, Live transport and playback code are unchanged.
+
+Verification: `npm ci`, `npm run test:orb` (3/3), `npm run lint`, and `npm run build` succeeded. The extended Chromium smoke test passed at 390×844 with SwiftShader (mock transport), including actual framebuffer alpha, animated internal ribbons, bounded resolution and audio-level-driven silhouette expansion. At the sampled idle phase, 58.3% of the central test region had alpha below 115/255; the high-alpha radius expanded from 0.328 to 0.384 of the canvas width for the same phase at full energy. The test also retained the existing conversation state, silent PCM playback, permission diagnostic, and CSS fallback checks. Framebuffer readback is test-only and is not used at runtime.
+
+For an installed Chromium, the optional browser test also accepts `CHROMIUM_PATH=/path/to/chromium`; the default temporary-browser installation still works as described above.
+
+Physical Android WebView GPU cost, microphone and live Gemini behavior remain device acceptance checks; these were not measured against the real device.

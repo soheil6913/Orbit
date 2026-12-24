@@ -1,7 +1,8 @@
-import chromium from '@sparticuz/chromium';
 import puppeteer from 'puppeteer-core';
 import assert from 'node:assert/strict';
-const browser=await puppeteer.launch({executablePath:await chromium.executablePath(),headless:true,args:[...chromium.args,'--enable-unsafe-swiftshader']});
+// Use an installed Chromium for local verification, or the existing CI binary.
+const chromium=process.env.CHROMIUM_PATH?null:(await import('@sparticuz/chromium')).default;
+const browser=await puppeteer.launch({executablePath:process.env.CHROMIUM_PATH||await chromium.executablePath(),headless:true,args:[...(chromium?.args||['--no-sandbox','--disable-dev-shm-usage']),'--enable-unsafe-swiftshader']});
 const page=await browser.newPage();
 await page.setViewport({width:390,height:844,deviceScaleFactor:1,isMobile:true,hasTouch:true});
 const errors=[];page.on('pageerror',err=>errors.push(String(err)));page.on('console',m=>{if(m.type()==='error'||m.type()==='warn') console.log(m.type(),m.text())});
@@ -22,6 +23,44 @@ await new Promise(r=>setTimeout(r,1400));
 const initial=await page.evaluate(()=>{const app=document.querySelector('gdm-live-audio'),r=app.shadowRoot,o=r.querySelector('orbit-liquid-orb');return {gl:o.hasAttribute('data-gl'),canvas:o.canvas.width,mode:o.mode,scroll:document.documentElement.scrollHeight,viewport:innerHeight,mic:r.querySelector('#micButton').disabled}});
 console.log(initial);assert.equal(initial.mode,'idle');assert.equal(initial.gl,true);assert.equal(initial.mic,false);assert.ok(initial.scroll<=initial.viewport+2);
 await page.screenshot({path:'/tmp/orbit-mobile.png'});
+// Sample the actual WebGL framebuffer immediately after drawing at controlled
+// time/energy values. No microphone capture or audible output is needed.
+const optics=await page.evaluate(()=>{
+  const o=document.querySelector('gdm-live-audio').shadowRoot.querySelector('orbit-liquid-orb');
+  o.pause();
+  try{
+    const gl=o.gl,u=o.uniforms,n=o.canvas.width;
+    gl.uniform2f(u.uSize,n,n);
+    gl.uniform1f(u.uGlow,.98);gl.uniform1f(u.uBias,.43);gl.uniform1f(u.uBass,0);
+    const sample=(time,level)=>{
+      gl.uniform1f(u.uTime,time);gl.uniform1f(u.uLevel,level);
+      gl.drawArrays(gl.TRIANGLE_STRIP,0,4);
+      const pixels=new Uint8Array(n*n*4);
+      gl.readPixels(0,0,n,n,gl.RGBA,gl.UNSIGNED_BYTE,pixels);
+      return pixels;
+    };
+    const idle=sample(.4,0),moving=sample(2.4,0),loud=sample(.4,1);
+    let clear=0,interior=0,motion=0,idleRadius=0,loudRadius=0;
+    for(let y=0;y<n;y++)for(let x=0;x<n;x++){
+      const i=4*(y*n+x),r=Math.hypot(x+.5-n/2,y+.5-n/2)/n;
+      if(r<.2){
+        interior++;
+        if(idle[i+3]<115)clear++;
+        if(Math.abs(idle[i+3]-moving[i+3])>16)motion++;
+      }
+      if(idle[i+3]>128)idleRadius=Math.max(idleRadius,r);
+      if(loud[i+3]>128)loudRadius=Math.max(loudRadius,r);
+    }
+    return {clearFraction:clear/interior,motionFraction:motion/interior,idleRadius,loudRadius,error:gl.getError(),size:n};
+  }finally{o.start();}
+});
+console.log('Orb optics:',optics);
+assert.equal(optics.error,0);
+assert.ok(optics.clearFraction>.35,'glass must retain transparent interior');
+assert.ok(optics.motionFraction>.12,'internal ribbons must move with phase');
+assert.ok(optics.idleRadius>.31&&optics.idleRadius<.35,'idle silhouette preserved');
+assert.ok(optics.loudRadius>optics.idleRadius+.035&&optics.loudRadius<.41,'audio pulse expands original silhouette');
+assert.ok(optics.size<=520,'mobile resolution remains bounded');
 await page.evaluate(()=>document.querySelector('gdm-live-audio').shadowRoot.querySelector('[aria-label="صفحه‌کلید"]').click());
 await page.evaluate(()=>{const i=document.querySelector('gdm-live-audio').shadowRoot.querySelector('input');i.value='سلام ORBIT';i.dispatchEvent(new Event('input',{bubbles:true}))});
 await page.evaluate(()=>document.querySelector('gdm-live-audio').shadowRoot.querySelector('form button').click());
@@ -47,5 +86,5 @@ await fallback.evaluateOnNewDocument(()=>{const orig=HTMLCanvasElement.prototype
 await fallback.goto('http://127.0.0.1:4173/',{waitUntil:'networkidle0'});
 assert.equal(await fallback.evaluate(()=>{const o=document.querySelector('gdm-live-audio').shadowRoot.querySelector('orbit-liquid-orb');return !o.hasAttribute('data-gl')&&getComputedStyle(o.shadowRoot.querySelector('.fallback')).display==='grid'}),true);
 assert.deepEqual(errors,[]);
-console.log('PASS mobile viewport, WebGL, keyboard real proxy command (mock transport), thinking, completion, interruption, cancel reconnect, silent PCM playback, permission diagnostic, CSS fallback');
+console.log('PASS mobile viewport, WebGL optics/alpha/pulse, keyboard real proxy command (mock transport), thinking, completion, interruption, cancel reconnect, silent PCM playback, permission diagnostic, CSS fallback');
 await browser.close();

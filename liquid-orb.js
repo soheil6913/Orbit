@@ -1,4 +1,4 @@
-/** ORBIT Liquid Glass Orb V2 — original procedural glass/light renderer.
+/** ORBIT Liquid Glass Orb V3 — original procedural glass/light renderer.
  * No external textures, extra audio contexts, or microphone requests.
  */
 export const ORB_MODES = Object.freeze({
@@ -91,35 +91,52 @@ void main(){
   vec2 q=mat2(cos(angle),-sin(angle),sin(angle),cos(angle))*p;
   float edgeFade=1.-smoothstep(.965,1.008,r);
   float ends=1.-smoothstep(.86,1.0,r);
+  // Single-pass optical approximation: compress rays towards the curved rim.
+  // A small depth-dependent offset separates the rear and front surfaces.
+  float refraction=fres*.045;
+  vec2 front=q*(1.-refraction);
+  vec2 rear=q*(1.-refraction*.6)+vec2(.035,-.025)*z;
   float phase=t*.53;
+  // Shared, smooth domain warp lets the ribbons flow without changing the
+  // existing phase clock, audio envelope, radius or thickness response.
+  float flow=.035*sin(q.x*2.7-phase*.7)*z;
+  front.y+=flow;
+  rear.y-=flow*.7;
   float spread=.035+.13*pulse;
-  float a=.38*sin(q.x*3.65+phase)+.11*q.x+spread*sin(q.x*5.2-phase);
-  float b=-.37*sin(q.x*3.48+phase+.80)+.10*q.x-.08-spread*sin(q.x*4.3+phase);
-  float c=.30*sin(q.x*3.0+phase*.8+2.0)+.41+.035*pulse;
+  float a=.38*sin(front.x*3.65+phase)+.11*front.x+spread*sin(front.x*5.2-phase);
+  float b=-.37*sin(front.x*3.48+phase+.80)+.10*front.x-.08-spread*sin(front.x*4.3+phase);
+  float c=.30*sin(rear.x*3.0+phase*.8+2.0)+.41+.035*pulse;
   float w=(.091+.039*z)*(1.+.24*pulse+.20*uBass);
   vec3 tintA=mix(pink,cyan,smoothstep(-.78,.75,q.x+uBias*.15-.08));
   vec3 tintB=mix(violet,blue,smoothstep(-.73,.85,q.x));
   tintB=mix(tintB,cyan,smoothstep(.05,.93,q.x)*.65);
-  // Smoked clear glass: keep the interior largely transparent, with the rear ribbon dimmed.
-  vec4 col=layer(mix(vec3(.06,.045,.15),haloColor,.15*fres),.12+.17*fres);
-  col=over(col,ribbon(q,c,w*.73,mix(violet,blue,smoothstep(-.9,.9,q.x)),ends*.48*glow,.4));
-  col=over(col,ribbon(q,b,w*1.05,tintB,ends*.84*glow,.75));
-  col=over(col,ribbon(q,a,w*1.16,tintA,ends*.98*glow,1.));
+  // Clear center, slightly denser optical path at the perimeter. Rear ribbon
+  // is dimmer, narrower and displaced; the front retains the original palette.
+  vec4 col=layer(mix(vec3(.06,.045,.15),haloColor,.15*fres),.10+.19*fres);
+  col=over(col,ribbon(rear,c,w*.69,mix(violet,blue,smoothstep(-.9,.9,q.x)),ends*.46*glow,.4));
+  col=over(col,ribbon(front,b,w*1.05,tintB,ends*.84*glow,.75));
+  col=over(col,ribbon(front,a,w*1.16,tintA,ends*.98*glow,1.));
   // Subtle reflected light on the opposite side of the shell.
-  float inner=exp(-sq((r-.86)*12.))*smoothstep(.15,.9,-p.y)*.22;
+  float inner=exp(-sq((r-.86)*12.))*smoothstep(.15,.9,-p.y)*(.16+.06*fres);
   col=over(col,layer(haloColor,inner*glow));
   vec2 dir=p/max(r,.001);
   float key=smoothstep(.32,.98,dot(dir,normalize(vec2(-.66,.83))));
   float fill=smoothstep(.48,.98,dot(dir,normalize(vec2(.94,-.35))));
   float rim=exp(-sq((r-.974)*38.));
   float outerRim=exp(-sq((r-.993)*85.));
+  // Thin colored internal edge, distinct from the outer glint. This suggests
+  // glass thickness without an opaque ring or a second rendering pass.
+  float refractedRim=exp(-sq((r-.943)*42.));
+  col=over(col,layer(side,refractedRim*(.035+.16*fill)*glow));
   col=over(col,layer(side,(rim*.63+fres*.16)*glow*(1.+.36*pulse)));
   col=over(col,layer(mix(side,vec3(.94,.97,1.),.81),rim*(.17+.77*key+.32*fill)*glow));
   col=over(col,layer(mix(side,vec3(1.),.48),outerRim*.54*glow));
   float arc=exp(-sq((r-.894)*29.))*key*key;
-  float streak=exp(-sq((p.x+.51)*8.4)-sq((p.y-.66)*15.));
-  col=over(col,layer(vec3(.91,.89,1.),(.49*arc+.32*streak)*glow));
-  float reflected=exp(-sq((r-.91)*22.))*pow(fill,3.)*.27;
+  // Soft elongated key reflection on the spherical normal (not a flat
+  // white spot); keep it off the center and attenuate the second reflection.
+  float streak=exp(-sq((p.x+.48)*7.5)-sq((p.y-.65+.08*p.x)*19.))*smoothstep(.25,.65,z);
+  col=over(col,layer(vec3(.91,.89,1.),(.43*arc+.24*streak)*glow));
+  float reflected=exp(-sq((r-.91)*22.))*pow(fill,3.)*.24;
   col=over(col,layer(vec3(.37,.87,1.),reflected*glow));
   // Fade to the external glow, without filling the glass's open areas.
   col*=edgeFade;
@@ -139,9 +156,10 @@ export class LiquidLightOrb extends (globalThis.HTMLElement || class {}) {
       canvas{display:block}
       .fallback{display:grid;place-items:center;filter:brightness(var(--glow,1))}
       .glass{width:66%;aspect-ratio:1;border-radius:50%;overflow:hidden;position:relative;
-        background:radial-gradient(ellipse at 32% 17%,#b58eff44 0%,transparent 20%),
-        radial-gradient(ellipse at 74% 59%,#067cf022 0%,transparent 38%),#14102733;
-        border:1px solid #aeb2ffaa;box-shadow:inset 2px 2px 5px #f7dbfecc,inset -3px -3px 9px #03cbff88,0 0 22px #6529eb55,9px 0 24px #007bff33;
+        background:radial-gradient(ellipse at 32% 17%,#b58eff38 0%,transparent 20%),
+        radial-gradient(ellipse at 74% 59%,#067cf022 0%,transparent 38%),
+        radial-gradient(circle,#14102712 56%,#14102733 88%,#643afb44 97%);
+        border:1px solid #aeb2ffaa;box-shadow:inset 2px 2px 5px #f7dbfeaa,inset -3px -3px 9px #03cbff77,0 0 22px #6529eb55,9px 0 24px #007bff33;
         transform:scale(var(--pulse,1))}
       .ribbon{position:absolute;left:-9%;width:118%;height:30%;border-radius:50%;top:29%;
         background:linear-gradient(112deg,#ff42e955,#7336fa30 45%,#00e7ff85);
