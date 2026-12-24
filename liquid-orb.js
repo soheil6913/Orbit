@@ -1,5 +1,6 @@
-/** ORBIT Liquid Glass Orb V2 — original procedural glass/light renderer.
- * No external textures, extra audio contexts, or microphone requests.
+/** ORBIT Liquid Glass Orb V3 — local reference image, with V2 renderer fallback.
+ * The supplied image is private to the installation and is not committed.
+ * No extra audio contexts, microphone requests, or audio routing changes.
  */
 export const ORB_MODES = Object.freeze({
   idle:         {speed: .55, glow: .98, bias: .43},
@@ -25,6 +26,15 @@ export function audioEnergy(samples) {
 }
 export function smoothEnergy(previous, next, dt) {
   return previous + (next - previous) * (1 - Math.exp(-dt * (next > previous ? 16 : 5)));
+}
+
+// The original reference stays unfiltered and undistorted at rest.
+export function referenceAppearance(mode, level, phase=0, reducedMotion=false) {
+  const base=mode==='disconnected'?.73:mode==='interrupted'?.88:1;
+  const energy=Math.min(1,Math.max(0,Number.isFinite(level)?level:0));
+  const pulse=reducedMotion?0:Math.pow(energy,.62);
+  const thinking=!reducedMotion&&mode==='thinking'?.02*(1+Math.sin(phase*1.5)):0;
+  return {scale:1+.13*pulse,brightness:base*(1+.22*pulse+thinking)};
 }
 
 // Tap the existing gain output. The analyser has no destination; audible audio
@@ -137,6 +147,16 @@ export class LiquidLightOrb extends (globalThis.HTMLElement || class {}) {
       :host{display:block;width:min(78vw,340px);aspect-ratio:1;position:relative;contain:layout paint style}
       canvas,.fallback{position:absolute;inset:0;width:100%;height:100%}
       canvas{display:block}
+      .reference-stage{display:none;position:absolute;inset:0;overflow:hidden;
+        border-radius:50%;pointer-events:none;
+        -webkit-mask-image:radial-gradient(circle closest-side,#000 0%,#000 88%,transparent 100%);
+        mask-image:radial-gradient(circle closest-side,#000 0%,#000 88%,transparent 100%)}
+      .reference{position:absolute;top:50%;left:50%;width:112%;height:112%;max-width:none;
+        object-fit:contain;display:block;transform-origin:center;
+        transform:translate(-50%,-50%) scale(var(--reference-scale,1));
+        filter:brightness(var(--reference-brightness,1))}
+      :host([data-reference]) .reference-stage{display:block}
+      :host([data-reference]) canvas,:host([data-reference]) .fallback{display:none}
       .fallback{display:grid;place-items:center;filter:brightness(var(--glow,1))}
       .glass{width:66%;aspect-ratio:1;border-radius:50%;overflow:hidden;position:relative;
         background:radial-gradient(ellipse at 32% 17%,#b58eff44 0%,transparent 20%),
@@ -152,8 +172,9 @@ export class LiquidLightOrb extends (globalThis.HTMLElement || class {}) {
       :host([data-gl]) .fallback{display:none}
       :host(:not([data-gl])) canvas{visibility:hidden}
       @media(prefers-reduced-motion:reduce){.glass{transform:none}}
-    </style><div class="fallback"><div class="glass"><div class="ribbon"></div><div class="ribbon two"></div></div></div><canvas aria-hidden="true"></canvas><div class="wave" aria-hidden="true">${'<i></i>'.repeat(17)}</div>`;
+    </style><div class="fallback"><div class="glass"><div class="ribbon"></div><div class="ribbon two"></div></div></div><canvas aria-hidden="true"></canvas><div class="reference-stage" aria-hidden="true"><img class="reference" alt="" decoding="async" draggable="false"></div><div class="wave" aria-hidden="true">${'<i></i>'.repeat(17)}</div>`;
     this.canvas=this.shadowRoot.querySelector('canvas');
+    this.referenceImage=this.shadowRoot.querySelector('.reference');
     this.bars=[...this.shadowRoot.querySelectorAll('i')];
     this._mode='disconnected'; this.level=0; this.phase=0; this.quality=1;
     this.last=0; this.lastFrame=0; this.slow=0; this.fast=0; this.frame=0;
@@ -162,7 +183,9 @@ export class LiquidLightOrb extends (globalThis.HTMLElement || class {}) {
     this.tick=this.tick.bind(this);
     this.visibility=()=>{if(document.hidden)this.pause();else this.start();};
     this.lost=e=>{e.preventDefault();this.removeAttribute('data-gl');this.gl=null;this.program=null;this.buffer=null;};
-    this.restored=()=>this.initGL();
+    this.restored=()=>{if(!this.hasAttribute('data-reference'))this.initGL();};
+    this.referenceLoaded=()=>this.activateReference();
+    this.referenceFailed=()=>this.activateFallback();
   }
   set mode(value){this._mode=ORB_MODES[value]?value:'idle';}
   get mode(){return this._mode;}
@@ -175,20 +198,39 @@ export class LiquidLightOrb extends (globalThis.HTMLElement || class {}) {
     this.canvas.addEventListener('webglcontextlost',this.lost);
     this.canvas.addEventListener('webglcontextrestored',this.restored);
     document.addEventListener('visibilitychange',this.visibility);
-    this.initGL();this.start();
+    this.referenceImage.addEventListener('load',this.referenceLoaded);
+    this.referenceImage.addEventListener('error',this.referenceFailed);
+    if(!this.referenceImage.getAttribute('src'))this.referenceImage.src='/orbit-reference.webp';
+    if(this.referenceImage.complete){
+      if(this.referenceImage.naturalWidth>0)this.activateReference();else this.activateFallback();
+    }
+    this.start();
   }
   disconnectedCallback(){
     this.pause();document.removeEventListener('visibilitychange',this.visibility);
     this.canvas.removeEventListener('webglcontextlost',this.lost);
     this.canvas.removeEventListener('webglcontextrestored',this.restored);
+    this.referenceImage.removeEventListener('load',this.referenceLoaded);
+    this.referenceImage.removeEventListener('error',this.referenceFailed);
     this.inputMeter?.dispose();this.outputMeter?.dispose();this.inputMeter=this.outputMeter=null;
     this.releaseGL();
+  }
+  activateReference(){
+    if(!this.isConnected||!this.referenceImage.naturalWidth)return;
+    this.releaseGL();
+    this.setAttribute('data-reference','');
+  }
+  activateFallback(){
+    if(!this.isConnected)return;
+    this.removeAttribute('data-reference');
+    if(!this.gl)this.initGL();
   }
   releaseGL(){
     if(this.gl){if(this.buffer)this.gl.deleteBuffer(this.buffer);if(this.program)this.gl.deleteProgram(this.program);}
     this.gl=this.buffer=this.program=null;this.removeAttribute('data-gl');
   }
   initGL(){
+    if(this.hasAttribute('data-reference'))return;
     this.releaseGL();
     try{
       const gl=this.canvas.getContext('webgl',{alpha:true,antialias:false,premultipliedAlpha:false,powerPreference:'low-power'});
@@ -246,6 +288,12 @@ export class LiquidLightOrb extends (globalThis.HTMLElement || class {}) {
       const height=.14+(this.motion.matches?0:this.level*(.20+bin/255)*(.55+.45*Math.sin((i+1)*1.8)**2));
       this.bars[i].style.transform='scaleY('+Math.min(1,height)+')';
     }
+    if(this.hasAttribute('data-reference')){
+      const appearance=referenceAppearance(this.mode,this.level,this.phase,this.motion.matches);
+      this.style.setProperty('--reference-scale',String(appearance.scale));
+      this.style.setProperty('--reference-brightness',String(appearance.brightness));
+      return;
+    }
     this.style.setProperty('--glow',String(this.glow*(1+(this.motion.matches?0:.48*pulse))));
     this.style.setProperty('--flow', (this.motion.matches?0:Math.sin(this.phase*.5)*(7+14*pulse))+'deg');
     this.style.setProperty('--pulse',String(1+(this.motion.matches?0:pulse*.17)));
@@ -259,4 +307,3 @@ export class LiquidLightOrb extends (globalThis.HTMLElement || class {}) {
   }
 }
 if(globalThis.customElements&&!customElements.get('orbit-liquid-orb'))customElements.define('orbit-liquid-orb',LiquidLightOrb);
-
