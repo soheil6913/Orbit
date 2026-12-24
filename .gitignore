@@ -8,3 +8,6 @@ dist/
 .env
 .env.*
 **/.gradle/
+
+# Private reference image installed locally; do not commit.
+/public/orbit-reference.webp
