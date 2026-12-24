@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {ORB_MODES,selectOrbMode, audioEnergy,smoothEnergy,PassiveMeter} from '../liquid-orb.js';
+import {ORB_MODES,selectOrbMode, audioEnergy,smoothEnergy,PassiveMeter,referenceAppearance,LiquidLightOrb} from '../liquid-orb.js';
 const base={connected:true,error:false,interrupted:false,playing:false,waiting:false,recording:false,activeInput:false};
 test('six states and priority',()=>{
   const modes=[selectOrbMode(base),selectOrbMode({...base,recording:true}),selectOrbMode({...base,waiting:true}),selectOrbMode({...base,playing:true}),selectOrbMode({...base,playing:true,interrupted:true}),selectOrbMode({...base,connected:false})];
@@ -27,4 +27,28 @@ test('passive meter attaches and removes only its analyser',()=>{
   assert.equal(meter.bins[0],50);
   meter.dispose();
   assert.deepEqual(calls,[['connect',analyser],['disconnect',analyser],'analyser disconnected']);
+});
+
+test('reference is unmodified at idle, pulses with real audio and respects reduced motion',()=>{
+  assert.deepEqual(referenceAppearance('idle',0),{scale:1,brightness:1});
+  assert.deepEqual(referenceAppearance('speaking',0),{scale:1,brightness:1});
+  const weak=referenceAppearance('speaking',.15), loud=referenceAppearance('speaking',.85);
+  assert.ok(loud.scale>weak.scale&&weak.scale>1&&loud.scale<=1.13);
+  assert.ok(loud.brightness>weak.brightness&&weak.brightness>1&&loud.brightness<=1.22);
+  assert.deepEqual(referenceAppearance('speaking',1,0,true),{scale:1,brightness:1});
+  assert.ok(referenceAppearance('disconnected',0).brightness<1);
+  assert.deepEqual(referenceAppearance('idle',NaN),{scale:1,brightness:1});
+});
+test('loaded local image wins over WebGL; missing image returns to V2 fallback',()=>{
+  const attrs=new Set(), calls=[];
+  const orb={isConnected:true,referenceImage:{naturalWidth:1536},gl:null,
+    releaseGL(){calls.push('release')},setAttribute(name){attrs.add(name)},
+    removeAttribute(name){attrs.delete(name)},initGL(){calls.push('fallback')}};
+  LiquidLightOrb.prototype.activateReference.call(orb);
+  assert.ok(attrs.has('data-reference')); assert.deepEqual(calls,['release']);
+  LiquidLightOrb.prototype.activateFallback.call(orb);
+  assert.ok(!attrs.has('data-reference')); assert.deepEqual(calls,['release','fallback']);
+  orb.isConnected=false;
+  LiquidLightOrb.prototype.activateReference.call(orb);
+  assert.ok(!attrs.has('data-reference'));
 });
