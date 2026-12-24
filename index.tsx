@@ -8,13 +8,23 @@ import {GoogleGenAI, LiveServerMessage, Modality, Session} from "./genaiProxy";
 import {LitElement, css, html} from 'lit';
 import {customElement, property, state} from 'lit/decorators.js';
 import {createBlob, decode, decodeAudioData} from './utils';
-import './visual-3d';
+import {selectOrbMode} from './liquid-orb.js';
 
 @customElement('gdm-live-audio')
 export class GdmLiveAudio extends LitElement {
   @state() isRecording = false;
   @state() status = '';
   @state() error = '';
+  @state() private connected = false;
+  @state() private starting = false;
+  @state() private waiting = false;
+  @state() private playing = false;
+  @state() private interrupted = false;
+  @state() private keyboardOpen = false;
+  @state() private draft = '';
+  @state() private lastPrompt = '';
+  private sessionEpoch = 0;
+  private interruptTimeout: ReturnType<typeof setTimeout> | null = null;
   @property({type: Boolean, reflect: true, attribute: 'active-input'})
   activeInput = false;
 
@@ -39,247 +49,57 @@ export class GdmLiveAudio extends LitElement {
 
   static styles = css`
     :host {
-      display: block;
-      width: 100vw;
-      height: 100vh;
-      position: relative;
-      overflow: hidden;
-      box-sizing: border-box;
-      transition: box-shadow 0.3s ease, filter 0.3s ease;
-    }
-
-    /* Pulsing and glowing CSS animation on component host when active audio input is detected */
-    :host([active-input]),
-    :host(.active-input),
-    :host([data-active-audio="true"]) {
-      animation: host-audio-glow-pulse 1.4s ease-in-out infinite;
-    }
-
-    @keyframes host-audio-glow-pulse {
-      0% {
-        box-shadow: inset 0 0 35px rgba(56, 189, 248, 0.45), 0 0 20px rgba(56, 189, 248, 0.3);
-      }
-      50% {
-        box-shadow: inset 0 0 95px rgba(168, 85, 247, 0.8), inset 0 0 170px rgba(56, 189, 248, 0.45), 0 0 50px rgba(168, 85, 247, 0.65);
-      }
-      100% {
-        box-shadow: inset 0 0 35px rgba(56, 189, 248, 0.45), 0 0 20px rgba(56, 189, 248, 0.3);
-      }
-    }
-
-    /* Ambient glow halo layer that scales and pulses */
-    .glow-aura {
-      position: absolute;
-      inset: 0;
-      pointer-events: none;
-      z-index: 2;
-      opacity: 0;
-      transition: opacity 0.35s ease;
-      background: radial-gradient(
-        circle at 50% 50%,
-        rgba(168, 85, 247, 0.22) 0%,
-        rgba(56, 189, 248, 0.15) 35%,
-        rgba(16, 12, 20, 0) 70%
-      );
-    }
-
-    :host([active-input]) .glow-aura,
-    :host(.active-input) .glow-aura {
-      opacity: 1;
-      animation: aura-glow-pulse 1.4s ease-in-out infinite alternate;
-    }
-
-    @keyframes aura-glow-pulse {
-      0% {
-        transform: scale(0.92);
-        opacity: 0.55;
-        filter: blur(12px) brightness(1);
-      }
-      50% {
-        transform: scale(1.12);
-        opacity: 0.95;
-        filter: blur(24px) brightness(1.45);
-      }
-      100% {
-        transform: scale(0.92);
-        opacity: 0.55;
-        filter: blur(12px) brightness(1);
-      }
-    }
-
-    /* Active audio badge with sound wave bars */
-    .audio-input-badge {
-      position: absolute;
-      top: 2rem;
-      left: 50%;
-      transform: translateX(-50%) translateY(-8px);
-      z-index: 15;
-      display: inline-flex;
-      align-items: center;
-      gap: 10px;
-      padding: 8px 18px;
-      border-radius: 9999px;
-      background: rgba(16, 12, 20, 0.75);
-      border: 1px solid rgba(56, 189, 248, 0.4);
-      box-shadow: 0 4px 20px rgba(0, 0, 0, 0.5), 0 0 16px rgba(56, 189, 248, 0.3);
-      backdrop-filter: blur(10px);
-      color: #f1f5f9;
+      display: block; min-height: 100%; color: #f5f4ff;
+      background: radial-gradient(ellipse at 38% 38%, #211142 0%, #0c1026 36%, #080a19 75%);
       font-family: system-ui, -apple-system, sans-serif;
-      font-size: 13px;
-      font-weight: 500;
-      letter-spacing: 0.03em;
-      opacity: 0;
-      pointer-events: none;
-      transition: opacity 0.3s cubic-bezier(0.4, 0, 0.2, 1), transform 0.3s cubic-bezier(0.4, 0, 0.2, 1);
     }
-
-    :host([active-input]) .audio-input-badge,
-    :host(.active-input) .audio-input-badge {
-      opacity: 1;
-      transform: translateX(-50%) translateY(0);
-      animation: badge-glow-pulse 1.4s ease-in-out infinite alternate;
+    * { box-sizing: border-box; }
+    .screen { width: min(100%, 560px); margin: auto; min-height: 100vh; min-height: 100dvh;
+      display: flex; flex-direction: column; align-items: center;
+      padding: max(22px, env(safe-area-inset-top)) 24px max(24px, env(safe-area-inset-bottom)); gap: 16px; }
+    header { width: 100%; display: flex; align-items: center; justify-content: space-between; gap: 14px; }
+    h1 { font-size: 24px; font-weight: 650; letter-spacing: 3px; margin: 0; direction: ltr; }
+    .sub { margin: 5px 0 0; font-size: 12px; color: #aca8ca; }
+    .connection { display: flex; align-items: center; gap: 7px; color: #b6b2d1; font-size: 11px; }
+    .dot { width: 7px; height: 7px; border-radius: 50%; background: #79738e; }
+    .connection.live .dot { background: #61edda; box-shadow: 0 0 10px #55e5f5; }
+    main { flex: 1; width: 100%; display: flex; flex-direction: column; align-items: center;
+      justify-content: center; text-align: center; min-height: 0; gap: 14px; }
+    orbit-liquid-orb { width: min(84vw, 350px, 46vh); margin: 0 auto; }
+    .state { color: #b9a5ff; font-size: 13px; margin: 0; }
+    .prompt { font-size: clamp(20px, 5vw, 25px); line-height: 1.65; font-weight: 550; margin: 0;
+      max-width: 100%; overflow-wrap: anywhere; max-height: 5em; overflow-y: auto; }
+    .prompt strong { color: #bf91ff; font-weight: inherit; }
+    .controls { display: grid; grid-template-columns: 1fr 1.3fr 1fr; align-items: start; gap: 14px;
+      width: min(100%, 340px); direction: ltr; }
+    .control { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 9px;
+      font-size: 11px; color: #a7a2c3; }
+    button { border: 1px solid #ffffff14; background: #17192e; color: #f7f5ff; cursor: pointer;
+      display: grid; place-items: center; border-radius: 50%; width: 48px; height: 48px; padding: 0;
+      transition: box-shadow .25s, opacity .25s, background .25s; touch-action: manipulation; }
+    button:disabled { opacity: .35; cursor: default; }
+    button:focus-visible, input:focus-visible { outline: 2px solid #6be4ff; outline-offset: 4px; }
+    button svg { width: 21px; height: 21px; fill: none; stroke: currentColor; stroke-width: 1.8;
+      stroke-linecap: round; stroke-linejoin: round; }
+    .mic { width: 78px; height: 78px; border: 2px solid transparent;
+      background: linear-gradient(145deg,#161833,#111123) padding-box, linear-gradient(140deg,#53d9ff,#7764ed,#db41ff) border-box;
+      box-shadow: 0 0 19px #6835ee65, inset 0 0 12px #8258f14d; }
+    .mic svg { width: 31px; height: 31px; }
+    .mic.recording { box-shadow: 0 0 30px #47c9fa90, inset 0 0 17px #9f58ff79; }
+    .side { padding-top: 15px; }
+    .keyboard { display: flex; align-items: center; width: 100%; gap: 8px; }
+    .keyboard input { flex: 1; min-width: 0; border-radius: 16px; border: 1px solid #444268;
+      color: #fff; background: #17192e; padding: 13px; font: inherit; }
+    .keyboard button { border-radius: 14px; width: auto; padding: 0 15px; font: inherit; }
+    #status { font-size: 11px; color: #938da9; text-align: center; overflow-wrap: anywhere;
+      max-width: 100%; max-height: 5em; overflow: auto; margin: 0; }
+    #status.error { color: #ffafbd; }
+    @media (max-height: 540px) and (orientation: landscape) {
+      .screen { min-height: 100vh; gap: 10px; padding-top: 12px; padding-bottom: 12px; }
+      main { gap: 4px; } orbit-liquid-orb { width: min(40vh, 220px); }
+      .mic { width: 61px; height: 61px; } .prompt { font-size: 17px; }
     }
-
-    @keyframes badge-glow-pulse {
-      0% {
-        border-color: rgba(56, 189, 248, 0.5);
-        box-shadow: 0 4px 20px rgba(0, 0, 0, 0.5), 0 0 16px rgba(56, 189, 248, 0.4);
-      }
-      100% {
-        border-color: rgba(168, 85, 247, 0.85);
-        box-shadow: 0 4px 25px rgba(0, 0, 0, 0.5), 0 0 28px rgba(168, 85, 247, 0.65), 0 0 45px rgba(56, 189, 248, 0.35);
-      }
-    }
-
-    .audio-input-badge .pulse-dot {
-      width: 8px;
-      height: 8px;
-      border-radius: 50%;
-      background: #38bdf8;
-      box-shadow: 0 0 10px #38bdf8;
-      animation: pulse-dot-anim 1s infinite alternate ease-in-out;
-    }
-
-    @keyframes pulse-dot-anim {
-      0% {
-        background: #38bdf8;
-        transform: scale(0.9);
-      }
-      100% {
-        background: #c084fc;
-        transform: scale(1.3);
-      }
-    }
-
-    .wave-bars {
-      display: inline-flex;
-      align-items: center;
-      gap: 3px;
-      height: 16px;
-    }
-
-    .wave-bars span {
-      display: inline-block;
-      width: 3px;
-      height: 4px;
-      background: #38bdf8;
-      border-radius: 2px;
-      transition: height 0.1s ease;
-    }
-
-    :host([active-input]) .wave-bars span:nth-child(1),
-    :host(.active-input) .wave-bars span:nth-child(1) {
-      animation: bar-bounce 0.6s 0s ease-in-out infinite alternate;
-    }
-    :host([active-input]) .wave-bars span:nth-child(2),
-    :host(.active-input) .wave-bars span:nth-child(2) {
-      animation: bar-bounce 0.6s 0.15s ease-in-out infinite alternate;
-    }
-    :host([active-input]) .wave-bars span:nth-child(3),
-    :host(.active-input) .wave-bars span:nth-child(3) {
-      animation: bar-bounce 0.6s 0.3s ease-in-out infinite alternate;
-    }
-    :host([active-input]) .wave-bars span:nth-child(4),
-    :host(.active-input) .wave-bars span:nth-child(4) {
-      animation: bar-bounce 0.6s 0.45s ease-in-out infinite alternate;
-    }
-
-    @keyframes bar-bounce {
-      0% {
-        height: 4px;
-        background: #38bdf8;
-      }
-      100% {
-        height: 16px;
-        background: #c084fc;
-      }
-    }
-
-    #status {
-      position: absolute;
-      bottom: 5vh;
-      left: 0;
-      right: 0;
-      z-index: 10;
-      text-align: center;
-      color: rgba(255, 255, 255, 0.7);
-      font-family: system-ui, -apple-system, sans-serif;
-      font-size: 13px;
-    }
-
-    .controls {
-      z-index: 10;
-      position: absolute;
-      bottom: 10vh;
-      left: 0;
-      right: 0;
-      display: flex;
-      align-items: center;
-      justify-content: center;
-      flex-direction: column;
-      gap: 10px;
-
-      button {
-        outline: none;
-        border: 1px solid rgba(255, 255, 255, 0.2);
-        color: white;
-        border-radius: 12px;
-        background: rgba(255, 255, 255, 0.1);
-        width: 64px;
-        height: 64px;
-        cursor: pointer;
-        font-size: 24px;
-        padding: 0;
-        margin: 0;
-        transition: transform 0.2s ease, box-shadow 0.2s ease, border-color 0.2s ease, background 0.2s ease;
-
-        &:hover {
-          background: rgba(255, 255, 255, 0.2);
-          transform: scale(1.05);
-        }
-      }
-
-      button[disabled] {
-        display: none;
-      }
-    }
-
-    :host([active-input]) #stopButton,
-    :host(.active-input) #stopButton {
-      border-color: rgba(239, 68, 68, 0.8);
-      animation: stop-btn-pulse 1.2s ease-in-out infinite alternate;
-    }
-
-    @keyframes stop-btn-pulse {
-      0% {
-        transform: scale(1);
-        box-shadow: 0 0 15px rgba(239, 68, 68, 0.5);
-      }
-      100% {
-        transform: scale(1.08);
-        box-shadow: 0 0 30px rgba(239, 68, 68, 0.9), 0 0 45px rgba(168, 85, 247, 0.6);
-      }
-    }
+    @media (prefers-reduced-motion: reduce) { button { transition: none; } }
   `;
 
   constructor() {
@@ -304,20 +124,29 @@ export class GdmLiveAudio extends LitElement {
   }
 
   private async initSession() {
+    const epoch = ++this.sessionEpoch;
+    this.connected = false;
+    this.error = '';
     const model = 'gemini-2.5-flash-native-audio-preview-09-2025';
 
     try {
-      this.session = await this.client.live.connect({
+      const session = await this.client.live.connect({
         model: model,
         callbacks: {
           onopen: () => {
-            this.updateStatus('Opened');
+            if (epoch !== this.sessionEpoch) return;
+            this.connected = true;
+            this.updateStatus('');
           },
           onmessage: (message: LiveServerMessage) => {
+            if (epoch !== this.sessionEpoch) return;
             const interrupted = message.serverContent?.interrupted;
 
             if (interrupted) {
               this.playbackGeneration++;
+              this.playing = false;
+              this.waiting = false;
+              this.markInterrupted();
 
               for (const source of this.sources) {
                 try {
@@ -337,7 +166,10 @@ export class GdmLiveAudio extends LitElement {
                   typeof audio?.data === 'string' && audio.data.length > 0,
               );
 
+            if (message.serverContent?.turnComplete && audioParts.length === 0) this.waiting = false;
             if (audioParts.length === 0) return;
+            this.waiting = false;
+            this.interrupted = false;
 
             const generation = this.playbackGeneration;
 
@@ -378,24 +210,35 @@ export class GdmLiveAudio extends LitElement {
 
                   source.addEventListener('ended', () => {
                     this.sources.delete(source);
+                    this.playing = this.sources.size > 0;
                   });
 
                   this.sources.add(source);
                   source.start(this.nextStartTime);
+                  this.playing = true;
 
                   this.nextStartTime += audioBuffer.duration;
                 }
               })
               .catch((err: unknown) => {
+                if (epoch !== this.sessionEpoch || generation !== this.playbackGeneration) return;
                 this.updateError(
                   err instanceof Error ? err.message : String(err),
                 );
               });
           },
           onerror: (e: ErrorEvent) => {
-            this.updateError(e.message);
+            if (epoch !== this.sessionEpoch) return;
+            this.connected = false;
+            this.stopRecording();
+            this.waiting = false;
+            this.updateError(e.message || 'Live connection error');
           },
           onclose: (e: CloseEvent) => {
+            if (epoch !== this.sessionEpoch) return;
+            this.connected = false;
+            this.stopRecording();
+            this.waiting = false;
             this.updateStatus('Close:' + e.reason);
           },
         },
@@ -433,7 +276,11 @@ IDENTITY:
           },
         },
       });
+      if (epoch !== this.sessionEpoch) { session.close(); return; }
+      this.session = session;
     } catch (e) {
+      if (epoch !== this.sessionEpoch) return;
+      this.connected = false;
       const message = e instanceof Error ? e.message : String(e);
       console.error('ORBIT session initialization failed:', e);
       this.updateError(message);
@@ -450,6 +297,7 @@ IDENTITY:
 
   private handleAudioInputLevel(rms: number) {
     if (rms > this.AUDIO_INPUT_THRESHOLD) {
+      if (!this.playing) this.waiting = true;
       if (!this.activeInput) {
         this.activeInput = true;
         this.classList.add('active-input');
@@ -479,15 +327,21 @@ IDENTITY:
   }
 
   private async startRecording() {
-    if (this.isRecording) {
+    if (this.isRecording || this.starting) {
       return;
     }
 
-    if (!this.session) {
+    if (!this.session || !this.connected) {
       this.updateStatus('ORBIT is still connecting. Please try again shortly.');
       return;
     }
 
+    const epoch = this.sessionEpoch;
+    this.starting = true;
+    this.waiting = false;
+    this.error = '';
+    this.keyboardOpen = false;
+    this.lastPrompt = '';
     this.updateStatus('Preparing audio...');
     let audioStage = 'initialization';
 
@@ -506,6 +360,10 @@ IDENTITY:
         video: false,
       });
 
+      if (!this.connected || epoch !== this.sessionEpoch) {
+        this.stopRecording();
+        return;
+      }
       this.updateStatus('Microphone access granted. Starting capture...');
       audioStage = 'create-media-stream-source';
 
@@ -563,7 +421,8 @@ IDENTITY:
 
       this.updateStatus(`Audio diagnostic: ${details}`);
       this.stopRecording();
-    }
+      this.updateError(details);
+    } finally { this.starting = false; }
   }
 
   private stopRecording() {
@@ -606,74 +465,105 @@ IDENTITY:
     this.updateStatus('Recording stopped. Click Start to begin again.');
   }
 
-  private reset() {
+  private markInterrupted() {
+    this.interrupted = true;
+    if (this.interruptTimeout) clearTimeout(this.interruptTimeout);
+    this.interruptTimeout = setTimeout(() => {
+      this.interrupted = false;
+      this.interruptTimeout = null;
+    }, 850);
+  }
+
+  private cancel() {
+    this.stopRecording();
+    this.playbackGeneration++;
+    for (const source of this.sources) {
+      try { source.stop(); } catch (_) {}
+    }
+    this.sources.clear();
+    this.nextStartTime = this.outputAudioContext.currentTime;
+    this.playing = false;
+    this.waiting = false;
+    this.lastPrompt = '';
+    this.keyboardOpen = false;
+    this.markInterrupted();
+    // Closing the old session prevents late model audio from resuming after cancel.
+    this.sessionEpoch++;
     this.session?.close();
     this.initSession();
     this.updateStatus('Session cleared.');
   }
 
+  private async sendText(event: Event) {
+    event.preventDefault();
+    const text = this.draft.trim();
+    if (!text || !this.connected || !this.session || this.isRecording || this.starting) return;
+    const epoch = this.sessionEpoch;
+    try {
+      await this.outputAudioContext.resume();
+      if (epoch !== this.sessionEpoch || !this.connected) return;
+      this.session.sendClientContent({turns: [{role: 'user', parts: [{text}]}], turnComplete: true});
+      this.lastPrompt = text;
+      this.draft = '';
+      this.keyboardOpen = false;
+      this.waiting = true;
+      this.error = '';
+    } catch (err) {
+      this.updateError(err instanceof Error ? err.message : String(err));
+    }
+  }
+
   render() {
+    const mode = selectOrbMode({connected: this.connected, error: !!this.error,
+      interrupted: this.interrupted, playing: this.playing, waiting: this.waiting,
+      recording: this.isRecording, activeInput: this.activeInput});
+    const labels = {
+      idle: 'آماده‌ به کار', listening: 'در حال گوش دادن', thinking: 'در حال پردازش',
+      speaking: 'در حال صحبت', interrupted: 'متوقف شد', disconnected: 'اتصال برقرار نیست',
+    };
     return html`
-      <div>
-        <div class="glow-aura" aria-hidden="true"></div>
-        <div class="audio-input-badge" aria-hidden="true">
-          <div class="pulse-dot"></div>
-          <div class="wave-bars">
-            <span></span>
-            <span></span>
-            <span></span>
-            <span></span>
-          </div>
-          <span>Active Audio Input</span>
-        </div>
-
+      <div class="screen" dir="rtl">
+        <header>
+          <div><h1>ORBIT</h1><p class="sub">دستیار هوشمند شخصی</p></div>
+          <div class="connection ${this.connected ? 'live' : ''}"><span class="dot"></span>
+            ${this.connected ? 'متصل' : 'قطع / در حال اتصال'}</div>
+        </header>
+        <main>
+          <orbit-liquid-orb .mode=${mode} .inputNode=${this.inputNode}
+            .outputNode=${this.outputNode} aria-hidden="true"></orbit-liquid-orb>
+          <p class="state" role="status">${this.starting ? 'در حال آماده‌سازی میکروفون' : this.error ? 'خطا — جزئیات پایین صفحه' : labels[mode]}</p>
+          <p class="prompt" dir="auto">${this.lastPrompt || (this.isRecording ? 'صحبت کن، من گوش می‌دهم.' : html`چطور می‌توانم <strong>کمکت کنم؟</strong>`)}</p>
+        </main>
+        ${this.keyboardOpen ? html`
+          <form class="keyboard" @submit=${this.sendText}>
+            <input dir="auto" aria-label="پیام" placeholder="پیامت را بنویس…" .value=${this.draft}
+              @input=${(e: Event) => {this.draft = (e.target as HTMLInputElement).value;}} />
+            <button type="submit" ?disabled=${!this.draft.trim() || !this.connected}>ارسال</button>
+          </form>` : ''}
         <div class="controls">
-          <button
-            id="resetButton"
-            @click=${this.reset}
-            ?disabled=${this.isRecording}>
-            <svg
-              xmlns="http://www.w3.org/2000/svg"
-              height="40px"
-              viewBox="0 -960 960 960"
-              width="40px"
-              fill="#ffffff">
-              <path
-                d="M480-160q-134 0-227-93t-93-227q0-134 93-227t227-93q69 0 132 28.5T720-690v-110h80v280H520v-80h168q-32-56-87.5-88T480-720q-100 0-170 70t-70 170q0 100 70 170t170 70q77 0 139-44t87-116h84q-28 106-114 173t-196 67Z" />
-            </svg>
-          </button>
-          <button
-            id="startButton"
-            @click=${this.startRecording}
-            ?disabled=${this.isRecording}>
-            <svg
-              viewBox="0 0 100 100"
-              width="32px"
-              height="32px"
-              fill="#c80000"
-              xmlns="http://www.w3.org/2000/svg">
-              <circle cx="50" cy="50" r="50" />
-            </svg>
-          </button>
-          <button
-            id="stopButton"
-            @click=${this.stopRecording}
-            ?disabled=${!this.isRecording}>
-            <svg
-              viewBox="0 0 100 100"
-              width="32px"
-              height="32px"
-              fill="#000000"
-              xmlns="http://www.w3.org/2000/svg">
-              <rect x="0" y="0" width="100" height="100" rx="15" />
-            </svg>
-          </button>
+          <div class="control side">
+            <button aria-label="صفحه‌کلید" aria-expanded=${this.keyboardOpen}
+              ?disabled=${!this.connected || this.isRecording || this.starting}
+              @click=${() => {this.keyboardOpen = !this.keyboardOpen;}}>
+              <svg viewBox="0 0 24 24"><rect x="3" y="6" width="18" height="12" rx="2"/><path d="M7 10h.01M10 10h.01M14 10h.01M17 10h.01M7 13h.01M10 13h.01M14 13h.01M17 13h.01M8 16h8"/></svg>
+            </button><span>صفحه‌کلید</span>
+          </div>
+          <div class="control">
+            <button id="micButton" class="mic ${this.isRecording ? 'recording' : ''}"
+              aria-label=${this.isRecording ? 'توقف ضبط' : 'شروع ضبط'} aria-pressed=${this.isRecording}
+              ?disabled=${this.starting || (!this.connected && !this.isRecording)}
+              @click=${() => this.isRecording ? this.stopRecording() : this.startRecording()}>
+              ${this.isRecording ? html`<svg viewBox="0 0 24 24"><rect x="7" y="7" width="10" height="10" rx="2" fill="currentColor"/></svg>` :
+                html`<svg viewBox="0 0 24 24"><rect x="9" y="3" width="6" height="12" rx="3" fill="currentColor"/><path d="M5 11a7 7 0 0 0 14 0M12 18v4M9 22h6"/></svg>`}
+            </button><span>${this.isRecording ? 'توقف ضبط' : 'برای صحبت لمس کن'}</span>
+          </div>
+          <div class="control side">
+            <button aria-label="لغو و بازنشانی مکالمه" ?disabled=${this.starting} @click=${this.cancel}>
+              <svg viewBox="0 0 24 24"><path d="m6 6 12 12M18 6 6 18"/></svg>
+            </button><span>لغو / اتصال مجدد</span>
+          </div>
         </div>
-
-        <div id="status" role="status" aria-live="polite">${this.error || this.status}</div>
-        <gdm-live-audio-visuals-3d
-          .inputNode=${this.inputNode}
-          .outputNode=${this.outputNode}></gdm-live-audio-visuals-3d>
+        <p id="status" class=${this.error ? 'error' : ''} dir="auto" role="status" aria-live="polite">${this.error || this.status}</p>
       </div>
     `;
   }
