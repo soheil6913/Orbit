@@ -35,3 +35,11 @@ Optional headless Chromium smoke test (Linux x64 desktop/CI; no changes to app d
 5. Check rotation, low battery/thermal loading, switching apps, and actual frame cadence on the target device. The 30 FPS value is a target, not a measured phone result.
 
 The live Gemini service, hardware microphone, and physical Android WebView have not been tested in the headless environment. This feature does not claim to resolve the existing audio diagnostics issue or match the reference pixel-for-pixel.
+
+## V3 — local reference image (optional)
+V3 uses the actual user-selected square WebP at `public/orbit-reference.webp`, with no image recoloring or geometric distortion at idle. For a real input/output audio envelope the reference scales uniformly and changes brightness modestly, then settles. The internal ribbons are part of the still image; they are not separate animated 3D objects. The outer black margin is feathered to the app's background. V2 WebGL/CSS rendering remains available if the image is absent or fails decoding. Reduced-motion disables the audio pulse. The original gain nodes and Gemini transport are unchanged.
+
+The public repository deliberately does **not** contain the reference image. Install the privately delivered `orbit-reference.webp` under `public/` before building (the path is ignored by Git); Vite copies it unchanged into `dist/`. The delivered WebP is 1536×1536, 53,106 bytes, SHA-256 `abed7e6264d9cd5f88a8743baee54fd0726aba2e6e0d6f4c2eb918840168c356`.
+
+V3 verification: 5/5 Node unit tests passed (original three, image appearance/energy and reduced motion, image/fallback selection). The existing headless browser smoke test described above assumes the optional local reference image is absent. V3 build and actual Android WebView reference rendering/audio remain device acceptance checks. When installed, `GET /orbit-reference.webp` must return the WebP bytes, not HTML fallback.
+
