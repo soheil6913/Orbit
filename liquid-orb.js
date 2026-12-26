@@ -1,7 +1,9 @@
-/** ORBIT Liquid Glass Orb V3 — local reference image, with V2 renderer fallback.
+/** ORBIT Liquid Glass Orb — local reference image with interior flow and V2 fallback.
  * The supplied image is private to the installation and is not committed.
  * No extra audio contexts, microphone requests, or audio routing changes.
  */
+import {ReferenceFlowRenderer, referenceFlowStrength, REFERENCE_FLOW_PERIOD} from './reference-flow.js';
+
 export const ORB_MODES = Object.freeze({
   idle:         {speed: .55, glow: .98, bias: .43},
   listening:    {speed: .85, glow: 1.10, bias: .72},
@@ -145,18 +147,20 @@ export class LiquidLightOrb extends (globalThis.HTMLElement || class {}) {
     this.attachShadow({mode:'open'});
     this.shadowRoot.innerHTML = `<style>
       :host{display:block;width:min(78vw,340px);aspect-ratio:1;position:relative;contain:layout paint style}
-      canvas,.fallback{position:absolute;inset:0;width:100%;height:100%}
-      canvas{display:block}
+      .orb-canvas,.fallback{position:absolute;inset:0;width:100%;height:100%}
+      .orb-canvas{display:block}
       .reference-stage{display:none;position:absolute;inset:0;overflow:hidden;
         border-radius:50%;pointer-events:none;
         -webkit-mask-image:radial-gradient(circle closest-side,#000 0%,#000 88%,transparent 100%);
         mask-image:radial-gradient(circle closest-side,#000 0%,#000 88%,transparent 100%)}
-      .reference{position:absolute;top:50%;left:50%;width:112%;height:112%;max-width:none;
+      .reference,.reference-flow{position:absolute;top:50%;left:50%;width:112%;height:112%;max-width:none;
         object-fit:contain;display:block;transform-origin:center;
         transform:translate(-50%,-50%) scale(var(--reference-scale,1));
         filter:brightness(var(--reference-brightness,1))}
       :host([data-reference]) .reference-stage{display:block}
-      :host([data-reference]) canvas,:host([data-reference]) .fallback{display:none}
+      .reference-flow{visibility:hidden;pointer-events:none}
+      :host([data-reference-flow]) .reference-flow{visibility:visible}
+      :host([data-reference]) .orb-canvas,:host([data-reference]) .fallback{display:none}
       .fallback{display:grid;place-items:center;filter:brightness(var(--glow,1))}
       .glass{width:66%;aspect-ratio:1;border-radius:50%;overflow:hidden;position:relative;
         background:radial-gradient(ellipse at 32% 17%,#b58eff44 0%,transparent 20%),
@@ -170,13 +174,14 @@ export class LiquidLightOrb extends (globalThis.HTMLElement || class {}) {
       .wave{position:absolute;bottom:1%;left:50%;transform:translateX(-50%);display:flex;align-items:center;gap:3px;height:24px}
       .wave i{width:3px;height:18px;border-radius:5px;background:linear-gradient(#b29bff,#6948e9);transform:scaleY(.16)}
       :host([data-gl]) .fallback{display:none}
-      :host(:not([data-gl])) canvas{visibility:hidden}
+      :host(:not([data-gl])) .orb-canvas{visibility:hidden}
       @media(prefers-reduced-motion:reduce){.glass{transform:none}}
-    </style><div class="fallback"><div class="glass"><div class="ribbon"></div><div class="ribbon two"></div></div></div><canvas aria-hidden="true"></canvas><div class="reference-stage" aria-hidden="true"><img class="reference" alt="" decoding="async" draggable="false"></div><div class="wave" aria-hidden="true">${'<i></i>'.repeat(17)}</div>`;
-    this.canvas=this.shadowRoot.querySelector('canvas');
+    </style><div class="fallback"><div class="glass"><div class="ribbon"></div><div class="ribbon two"></div></div></div><canvas class="orb-canvas" aria-hidden="true"></canvas><div class="reference-stage" aria-hidden="true"><img class="reference" alt="" decoding="async" draggable="false"><canvas class="reference-flow" aria-hidden="true"></canvas></div><div class="wave" aria-hidden="true">${'<i></i>'.repeat(17)}</div>`;
+    this.canvas=this.shadowRoot.querySelector('.orb-canvas');
+    this.flowCanvas=this.shadowRoot.querySelector('.reference-flow');
     this.referenceImage=this.shadowRoot.querySelector('.reference');
     this.bars=[...this.shadowRoot.querySelectorAll('i')];
-    this._mode='disconnected'; this.level=0; this.phase=0; this.quality=1;
+    this._mode='disconnected'; this.level=0; this.phase=0; this.quality=1; this.referenceMotionStrength=0; this.referencePhase=0;
     this.last=0; this.lastFrame=0; this.slow=0; this.fast=0; this.frame=0;
     this.glow=ORB_MODES.disconnected.glow; this.bias=.43;
     this.motion=window.matchMedia('(prefers-reduced-motion: reduce)');
@@ -186,6 +191,8 @@ export class LiquidLightOrb extends (globalThis.HTMLElement || class {}) {
     this.restored=()=>{if(!this.hasAttribute('data-reference'))this.initGL();};
     this.referenceLoaded=()=>this.activateReference();
     this.referenceFailed=()=>this.activateFallback();
+    this.flowLost=e=>{e.preventDefault();this.releaseReferenceFlow();};
+    this.flowRestored=()=>{if(this.hasAttribute('data-reference'))this.initReferenceFlow();};
   }
   set mode(value){this._mode=ORB_MODES[value]?value:'idle';}
   get mode(){return this._mode;}
@@ -197,6 +204,8 @@ export class LiquidLightOrb extends (globalThis.HTMLElement || class {}) {
     if(this.outNode&&!this.outputMeter)this.outputMeter=this.makeMeter(this.outNode);
     this.canvas.addEventListener('webglcontextlost',this.lost);
     this.canvas.addEventListener('webglcontextrestored',this.restored);
+    this.flowCanvas.addEventListener('webglcontextlost',this.flowLost);
+    this.flowCanvas.addEventListener('webglcontextrestored',this.flowRestored);
     document.addEventListener('visibilitychange',this.visibility);
     this.referenceImage.addEventListener('load',this.referenceLoaded);
     this.referenceImage.addEventListener('error',this.referenceFailed);
@@ -210,19 +219,39 @@ export class LiquidLightOrb extends (globalThis.HTMLElement || class {}) {
     this.pause();document.removeEventListener('visibilitychange',this.visibility);
     this.canvas.removeEventListener('webglcontextlost',this.lost);
     this.canvas.removeEventListener('webglcontextrestored',this.restored);
+    this.flowCanvas.removeEventListener('webglcontextlost',this.flowLost);
+    this.flowCanvas.removeEventListener('webglcontextrestored',this.flowRestored);
     this.referenceImage.removeEventListener('load',this.referenceLoaded);
     this.referenceImage.removeEventListener('error',this.referenceFailed);
     this.inputMeter?.dispose();this.outputMeter?.dispose();this.inputMeter=this.outputMeter=null;
-    this.releaseGL();
+    this.releaseReferenceFlow();this.releaseGL();
   }
   activateReference(){
     if(!this.isConnected||!this.referenceImage.naturalWidth)return;
     this.releaseGL();
     this.setAttribute('data-reference','');
+    this.initReferenceFlow();
+  }
+  initReferenceFlow(){
+    if(this.referenceFlow||!this.isConnected||!this.flowCanvas)return;
+    try{
+      this.referenceFlow=new ReferenceFlowRenderer(this.flowCanvas,this.referenceImage);
+      this.setAttribute('data-reference-renderer','flow');
+    }catch(err){
+      console.warn('ORBIT reference flow unavailable; using original image',err);
+      this.setAttribute('data-reference-renderer','static');
+    }
+  }
+  releaseReferenceFlow(){
+    this.referenceFlow?.dispose();this.referenceFlow=null;
+    this.removeAttribute('data-reference-flow');
+    this.setAttribute('data-reference-renderer','static');
   }
   activateFallback(){
     if(!this.isConnected)return;
+    this.releaseReferenceFlow();
     this.removeAttribute('data-reference');
+    this.removeAttribute('data-reference-renderer');
     if(!this.gl)this.initGL();
   }
   releaseGL(){
@@ -280,7 +309,11 @@ export class LiquidLightOrb extends (globalThis.HTMLElement || class {}) {
     const mix=1-Math.exp(-dt*5);
     const pulse=Math.pow(Math.max(0,this.level),.62);
     this.glow+=(mode.glow-this.glow)*mix;this.bias+=(mode.bias-this.bias)*mix;
-    if(!this.motion.matches)this.phase=(this.phase+dt*mode.speed*(1+1.75*pulse))%2000;
+    if(!this.motion.matches){
+      const advance=dt*mode.speed*(1+1.75*pulse);
+      this.phase=(this.phase+advance)%2000;
+      this.referencePhase=(this.referencePhase+advance)%REFERENCE_FLOW_PERIOD;
+    }
     const bins=meter?.bins;
     let bass=0;if(bins)for(let i=0;i<5;i++)bass+=bins[i]/(255*5);
     for(let i=0;i<this.bars.length;i++){
@@ -289,9 +322,28 @@ export class LiquidLightOrb extends (globalThis.HTMLElement || class {}) {
       this.bars[i].style.transform='scaleY('+Math.min(1,height)+')';
     }
     if(this.hasAttribute('data-reference')){
-      const appearance=referenceAppearance(this.mode,this.level,this.phase,this.motion.matches);
-      this.style.setProperty('--reference-scale',String(appearance.scale));
-      this.style.setProperty('--reference-brightness',String(appearance.brightness));
+      const target=referenceFlowStrength(this.mode,this.level,this.motion.matches);
+      this.referenceMotionStrength=this.motion.matches||this.mode==='disconnected'||this.mode==='interrupted'
+        ?0:smoothEnergy(this.referenceMotionStrength,target,dt);
+      if(this.referenceMotionStrength<.008)this.referenceMotionStrength=0;
+      const strength=this.referenceMotionStrength;
+      if(this.referenceFlow){
+        // Retain the approved still image and its exact size and palette.
+        // Only the interior overlay is animated, using the existing meter.
+        this.style.setProperty('--reference-scale','1');
+        this.style.setProperty('--reference-brightness',String(referenceAppearance(this.mode,0,0,true).brightness));
+        const px=Math.max(96,Math.round(Math.min(520,this.clientWidth*1.12*Math.min(devicePixelRatio||1,1.5))*this.quality));
+        let moving=false;
+        try{if(strength) moving=this.referenceFlow.draw(this.referencePhase,strength,px);}
+        catch(err){console.warn('ORBIT reference flow render failed',err);this.releaseReferenceFlow();}
+        this.toggleAttribute('data-reference-flow',moving);
+      }else{
+        // Preserve the loaded reference instead of reverting to the procedural
+        // orb when the separate texture renderer is unavailable.
+        const appearance=referenceAppearance(this.mode,this.level,this.phase,this.motion.matches);
+        this.style.setProperty('--reference-scale',String(appearance.scale));
+        this.style.setProperty('--reference-brightness',String(appearance.brightness));
+      }
       return;
     }
     this.style.setProperty('--glow',String(this.glow*(1+(this.motion.matches?0:.48*pulse))));

@@ -43,3 +43,46 @@ The public repository deliberately does **not** contain the reference image. Ins
 
 V3 verification: 5/5 Node unit tests passed (original three, image appearance/energy and reduced motion, image/fallback selection). The existing headless browser smoke test described above assumes the optional local reference image is absent. V3 build and actual Android WebView reference rendering/audio remain device acceptance checks. When installed, `GET /orbit-reference.webp` must return the WebP bytes, not HTML fallback.
 
+
+## V4 — Reference Flow (real interior motion)
+
+The user's existing local WebP remains the idle image. A separate, transparent
+WebGL 1 overlay samples a working texture of that same image with bounded
+counter-moving UV waves. The displacement and overlay fade out before the
+glass rim; the original rim and background stay visible below it. The 2D
+deformation follows the unchanged passive input/output meter, settles back
+to the reference at silence and respects reduced motion. This is not an
+independently modeled three-dimensional ribbon simulation.
+
+The flow renderer uses one draw call per active frame, a 1024px mipmapped
+working texture and the existing 30 FPS target, adaptive quality and 520px
+render cap. Wave angles are bounded to maintain precision on mobile GPUs.
+Missing WebGL/context loss keeps the original reference visible with the
+previous scale/brightness fallback; a missing image still uses the existing
+procedural fallback. Inspect `data-reference-renderer` (flow or static) and
+`data-reference-flow` during real audio on Android.
+
+### Verification
+
+- `npm ci`, `npm run test:orb` (7/7), `npm run lint`, `npm run build`: passed.
+- The private WebP in the production output was byte-identical to the input.
+- Headless Chromium, 390×844 mobile viewport, software WebGL, mocked Live
+  transport: synthetic PCM went through the existing application decoder,
+  playback queue and output analyser. Two speaking frames changed 15,698
+  interior pixels (RGB difference >12); no measured rim pixels differed.
+  The idle interior and rim returned to identical pixels after playback.
+- Silence, reduced motion, context loss, disabled WebGL and missing image
+  cases passed. The original no-reference browser regression test passed,
+  including keyboard/proxy, thinking, playback, interruption, cancel/reconnect,
+  permission diagnosis and CSS fallback.
+- The actual diffuse flow on a physical Android WebView, device FPS and
+  real Gemini/microphone session remain device acceptance checks.
+
+Run the regular tests from the checkout. To repeat the optional reference
+browser smoke test, install the private image in `public/`, build, and run
+`npm run preview -- --host 127.0.0.1 --port 4173`. In a temporary desktop
+Linux x64 directory, copy `tests/reference-flow.browser.mjs`, install
+`@sparticuz/chromium`, `puppeteer-core` and `pngjs`, and run the copied
+script with Node. This does not change ORBIT dependencies or connect to
+Gemini. For the original no-reference smoke test, use a build with the
+private image absent. Never commit the private source image.

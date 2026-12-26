@@ -1,4 +1,5 @@
 import test from 'node:test';
+import {referenceFlowStrength,referenceFlowPhases,REFERENCE_FLOW_PERIOD} from '../reference-flow.js';
 import assert from 'node:assert/strict';
 import {ORB_MODES,selectOrbMode, audioEnergy,smoothEnergy,PassiveMeter,referenceAppearance,LiquidLightOrb} from '../liquid-orb.js';
 const base={connected:true,error:false,interrupted:false,playing:false,waiting:false,recording:false,activeInput:false};
@@ -42,13 +43,35 @@ test('reference is unmodified at idle, pulses with real audio and respects reduc
 test('loaded local image wins over WebGL; missing image returns to V2 fallback',()=>{
   const attrs=new Set(), calls=[];
   const orb={isConnected:true,referenceImage:{naturalWidth:1536},gl:null,
-    releaseGL(){calls.push('release')},setAttribute(name){attrs.add(name)},
+    releaseGL(){calls.push('release')},initReferenceFlow(){calls.push('flow')},releaseReferenceFlow(){calls.push('release flow')},setAttribute(name){attrs.add(name)},
     removeAttribute(name){attrs.delete(name)},initGL(){calls.push('fallback')}};
   LiquidLightOrb.prototype.activateReference.call(orb);
-  assert.ok(attrs.has('data-reference')); assert.deepEqual(calls,['release']);
+  assert.ok(attrs.has('data-reference')); assert.deepEqual(calls,['release','flow']);
   LiquidLightOrb.prototype.activateFallback.call(orb);
-  assert.ok(!attrs.has('data-reference')); assert.deepEqual(calls,['release','fallback']);
+  assert.ok(!attrs.has('data-reference')); assert.deepEqual(calls,['release','flow','release flow','fallback']);
   orb.isConnected=false;
   LiquidLightOrb.prototype.activateReference.call(orb);
   assert.ok(!attrs.has('data-reference'));
+});
+
+test('interior displacement follows measured energy and visual mode',()=>{
+  assert.equal(referenceFlowStrength('idle',1),0);
+  assert.equal(referenceFlowStrength('thinking',1),0);
+  assert.equal(referenceFlowStrength('speaking',0),0);
+  assert.equal(referenceFlowStrength('speaking',NaN),0);
+  assert.equal(referenceFlowStrength('speaking',1,true),0);
+  assert.ok(referenceFlowStrength('speaking',.2) > 0);
+  assert.ok(referenceFlowStrength('speaking',.8) > referenceFlowStrength('speaking',.2));
+  assert.ok(referenceFlowStrength('listening',.8) < referenceFlowStrength('speaking',.8));
+  assert.equal(referenceFlowStrength('speaking',10),1);
+});
+
+test('reference wave phases remain precise and continuous through long sessions',()=>{
+  const start=referenceFlowPhases(0), end=referenceFlowPhases(REFERENCE_FLOW_PERIOD);
+  assert.deepEqual(start,end);
+  for(const p of referenceFlowPhases(REFERENCE_FLOW_PERIOD-.0001)){
+    assert.ok(p>=0&&p<2*Math.PI);
+    assert.ok(Math.abs(Math.sin(p))<.001);
+  }
+  assert.ok(referenceFlowPhases(10000).every(p=>p>=0&&p<2*Math.PI));
 });
